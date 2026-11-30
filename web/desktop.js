@@ -1,18 +1,5 @@
 import { apiJson, formatTime } from '/shared.js';
 
-function speakText(text) {
-  if (!text || !('speechSynthesis' in window)) return false;
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'zh-CN';
-    window.speechSynthesis.speak(u);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function apiFetch(path, opts = {}) {
   const body = opts.body ? JSON.parse(opts.body) : undefined;
   return apiJson(path, body);
@@ -23,7 +10,6 @@ async function apiFetch(path, opts = {}) {
   const DIR_LABEL = { front: '正前方', left: '左侧', right: '右侧' };
 
   let currentState = null;
-  let lastRecord = null;
   let latestHistoryId = '';
   let frameVersion = { front: '', left: '', right: '' };
   let toastTimer = null;
@@ -35,7 +21,7 @@ async function apiFetch(path, opts = {}) {
     el.textContent = msg;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
   }
 
   function formatAge(atMs) {
@@ -85,71 +71,31 @@ async function apiFetch(path, opts = {}) {
 
   function renderAnswer(record) {
     if (!record) return;
-    lastRecord = record;
+    const qEl = $('answer-question');
+    if (record.question) {
+      qEl.textContent = `用户：${record.question}`;
+      qEl.hidden = false;
+    } else {
+      qEl.hidden = true;
+    }
     const box = $('answer-box');
     box.classList.remove('placeholder');
     box.textContent = record.answer || record.spokenText || '';
     const latency = record.latencyMs ? ` · ${(record.latencyMs / 1000).toFixed(1)}s` : '';
-    $('answer-meta').textContent = `${formatTime(record.createdAtMs)}${latency}`;
-    $('btn-local-speak').disabled = false;
-    $('btn-push-speak').disabled = false;
+    $('answer-meta').textContent = `${formatTime(record.createdAtMs || Date.now())}${latency}`;
   }
 
   function renderWatch(watch) {
-    const banner = $('watch-banner');
-    const startBtn = $('btn-watch-start');
-    const stopBtn = $('btn-watch-stop');
-    const input = $('watch-input');
-
-    if (!watch || watch.status === 'cancelled' || watch.status === 'expired') {
-      banner.hidden = true;
-      startBtn.hidden = false;
-      stopBtn.hidden = true;
-      input.disabled = false;
+    const strip = $('watch-strip');
+    if (!watch || watch.status !== 'active') {
+      strip.hidden = true;
       return;
     }
-
-    const active = watch.status === 'active';
-    startBtn.hidden = active;
-    stopBtn.hidden = !active;
-    input.disabled = active;
-    if (active && document.activeElement !== input) {
-      input.value = watch.target;
-    }
-
-    banner.hidden = false;
+    strip.hidden = false;
     const hitCount = Number(watch.hitCount || (watch.alert ? 1 : 0));
-    banner.className = `watch-banner ${watch.alert ? 'alert' : active ? 'active' : ''}`;
-
-    const statusLine = active
-      ? `持续监测中「${watch.target}」· 已检查 ${watch.checks || 0} 次 · 命中 ${hitCount} 次`
-      : watch.status === 'failed'
-        ? `持续关注异常：${watch.error || '请重试'}`
-        : `已结束（检查 ${watch.checks || 0} 次 · 命中 ${hitCount} 次）`;
-
-    let html = `<div>${statusLine}</div>`;
-    if (watch.alert) {
-      html += `<div class="watch-alert-text">最新提醒（${formatTime(watch.alert.createdAtMs)}）：${watch.alert.spokenText}</div>`;
-    }
-    banner.innerHTML = html;
-  }
-
-  function renderHistory(history) {
-    const list = $('history-list');
-    const items = (history || []).slice(-5).reverse();
-    $('history-count').textContent = `${(history || []).length} 条`;
-    if (!items.length) {
-      list.innerHTML = '<div class="card-meta">暂无问答记录</div>';
-      return;
-    }
-    list.innerHTML = '';
-    for (const item of items) {
-      const div = document.createElement('div');
-      div.className = 'history-item';
-      div.innerHTML = `<div class="history-q">${formatTime(item.createdAtMs)} · ${item.question}</div><div class="history-a">${item.answer}</div>`;
-      div.addEventListener('click', () => renderAnswer(item));
-      list.appendChild(div);
-    }
+    strip.className = `watch-strip ${watch.alert ? 'alert' : ''}`;
+    const alertPart = watch.alert ? ` ｜ 最新提醒：${watch.alert.spokenText}` : '';
+    strip.textContent = `持续关注「${watch.target}」· 已检查 ${watch.checks || 0} 次 · 命中 ${hitCount} 次${alertPart}`;
   }
 
   function renderState(state) {
@@ -159,7 +105,7 @@ async function apiFetch(path, opts = {}) {
     const mobileCount = state.mobileClients || 0;
     const pillMobile = $('pill-mobile');
     pillMobile.className = `pill ${mobileCount > 0 ? 'ok' : ''}`;
-    pillMobile.innerHTML = `<span class="dot"></span>手机语音 ${mobileCount}`;
+    pillMobile.innerHTML = `<span class="dot"></span>盲人端 ${mobileCount}`;
 
     const pillQwen = $('pill-qwen');
     pillQwen.className = `pill ${state.qwenConfigured ? 'ok' : 'err'}`;
@@ -178,7 +124,6 @@ async function apiFetch(path, opts = {}) {
     }
 
     renderWatch(state.watch);
-    renderHistory(state.history);
     if (state.history?.length) {
       const latest = state.history[state.history.length - 1];
       if (latest && latest.id !== latestHistoryId) {
@@ -187,85 +132,6 @@ async function apiFetch(path, opts = {}) {
       }
     }
   }
-
-  async function ask(mode, question = '') {
-    const sendBtn = $('btn-ask-send');
-    sendBtn.disabled = true;
-    $('answer-meta').textContent = '正在分析三路画面…';
-    try {
-      const res = await apiFetch('/api/ask', {
-        method: 'POST',
-        body: JSON.stringify({ mode, question, source: 'desktop' }),
-      });
-      const rec = res.record || (res.answer || res.spokenText ? res : null);
-      if (rec) {
-        if (rec.id) latestHistoryId = rec.id;
-        renderAnswer(rec);
-      }
-      if (mode === 'custom') $('ask-input').value = '';
-    } catch (err) {
-      showToast(err.message || '提问失败');
-      $('answer-meta').textContent = '请求失败';
-    } finally {
-      sendBtn.disabled = false;
-    }
-  }
-
-  // Bind UI events
-  document.querySelectorAll('[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => ask(btn.dataset.mode));
-  });
-
-  $('ask-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const q = $('ask-input').value.trim();
-    if (!q) return;
-    ask('custom', q);
-  });
-
-  $('watch-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const target = $('watch-input').value.trim();
-    if (!target) return;
-    try {
-      const res = await apiFetch('/api/watch/start', {
-        method: 'POST',
-        body: JSON.stringify({ target, ttlSeconds: 600 }),
-      });
-      renderWatch(res.watch);
-      showToast(`已开启持续关注：${target}`);
-    } catch (err) {
-      showToast(err.message || '开启失败');
-    }
-  });
-
-  $('btn-watch-stop').addEventListener('click', async () => {
-    try {
-      const res = await apiFetch('/api/watch/cancel', { method: 'POST', body: '{}' });
-      renderWatch(res.watch);
-      showToast('已停止持续关注');
-    } catch (err) {
-      showToast(err.message || '停止失败');
-    }
-  });
-
-  $('btn-local-speak').addEventListener('click', () => {
-    if (!lastRecord) return;
-    speakText(lastRecord.spokenText || lastRecord.answer || '');
-  });
-
-  $('btn-push-speak').addEventListener('click', async () => {
-    if (!lastRecord) return;
-    try {
-      await apiFetch('/api/speak', {
-        method: 'POST',
-        body: JSON.stringify({ text: lastRecord.spokenText || lastRecord.answer || '' }),
-      });
-      showToast('已推送到手机播报');
-    } catch (err) {
-      showToast(err.message || '推送失败');
-    }
-  });
 
   $('btn-open-mobile').addEventListener('click', () => { $('modal-mobile').hidden = false; });
   $('btn-open-devices').addEventListener('click', () => { $('modal-devices').hidden = false; });
@@ -276,26 +142,21 @@ async function apiFetch(path, opts = {}) {
     bg.addEventListener('click', (e) => { if (e.target === bg) bg.hidden = true; });
   });
 
-  $('btn-present').addEventListener('click', () => {
-    const on = document.body.classList.toggle('present-mode');
-    $('btn-present').textContent = on ? '退出演示' : '演示模式';
-  });
-
   $('btn-copy-url').addEventListener('click', async () => {
     const url = currentState?.connection?.primaryUrl || '';
     if (!url) return;
     try {
       await navigator.clipboard.writeText(url);
-      showToast('已复制手机链接');
+      showToast('已复制链接');
     } catch {
-      showToast('复制失败，请手动选中复制');
+      showToast('复制失败');
     }
   });
 
   $('btn-locate').addEventListener('click', async () => {
     try {
       await apiFetch('/api/cameras/locate', { method: 'POST', body: '{}' });
-      showToast('已开始自动定位相机');
+      showToast('正在自动定位相机');
     } catch (err) {
       showToast(err.message || '定位失败');
     }
@@ -317,25 +178,32 @@ async function apiFetch(path, opts = {}) {
     }
   });
 
-  // SSE + initial state
+  $('ask-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = $('ask-input').value.trim();
+    if (!q) return;
+    $('ask-input').value = '';
+    $('modal-devices').hidden = true;
+    try {
+      const res = await apiFetch('/api/ask', {
+        method: 'POST',
+        body: JSON.stringify({ mode: 'custom', question: q, source: 'desktop' }),
+      });
+      if (res?.id) latestHistoryId = res.id;
+      renderAnswer(res);
+    } catch (err) {
+      showToast(err.message || '提问失败');
+    }
+  });
+
   function connectEvents() {
     const es = new EventSource('/api/events?client=desktop');
-    es.addEventListener('state', (e) => {
-      try { renderState(JSON.parse(e.data)); } catch {}
-    });
-    es.addEventListener('qa', (e) => {
-      try { renderAnswer(JSON.parse(e.data)); } catch {}
-    });
-    es.addEventListener('watch-alert', (e) => {
+    es.addEventListener('state', (e) => { try { renderState(JSON.parse(e.data)); } catch {} });
+    es.addEventListener('answer', (e) => {
       try {
-        const alert = JSON.parse(e.data);
-        showToast(`持续关注命中：${alert.spokenText}`);
-      } catch {}
-    });
-    es.addEventListener('locate', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.message) $('locate-msg').textContent = data.message;
+        const rec = JSON.parse(e.data);
+        if (rec?.id) latestHistoryId = rec.id;
+        renderAnswer(rec);
       } catch {}
     });
   }
@@ -343,11 +211,6 @@ async function apiFetch(path, opts = {}) {
   apiFetch('/api/state').then(renderState).catch(() => {});
   connectEvents();
 
-  // Keep camera frames and latency badges updating smoothly in real time
-  setInterval(() => {
-    apiFetch('/api/state').then(renderState).catch(() => {});
-  }, 1000);
-  setInterval(() => {
-    if (currentState?.cameras) renderCameras(currentState.cameras);
-  }, 500);
+  setInterval(() => { apiFetch('/api/state').then(renderState).catch(() => {}); }, 1000);
+  setInterval(() => { if (currentState?.cameras) renderCameras(currentState.cameras); }, 500);
 })();

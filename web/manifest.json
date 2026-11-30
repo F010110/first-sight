@@ -1,0 +1,9 @@
+{
+  "name": "First Sight",
+  "short_name": "First Sight",
+  "start_url": "/mobile.html?token=hjl",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "orientation": "portrait"
+}

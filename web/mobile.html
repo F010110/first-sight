@@ -2,75 +2,48 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-  <title>First Sight · 手机语音端</title>
-  <link rel="stylesheet" href="/style.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>First Sight · 盲人语音模式</title>
+  <link rel="stylesheet" href="/style.css?v=3" />
 </head>
-<body>
-  <div class="mobile-shell">
-    <header class="topbar" style="margin-bottom:0;">
-      <div class="brand">
-        <div class="brand-mark">FS</div>
-        <div>
-          <h1>First Sight</h1>
-          <div class="brand-sub">手机语音播报端</div>
-        </div>
-      </div>
-      <span id="mobile-status" class="pill"><span class="dot"></span>未连接</span>
-    </header>
+<body class="blind-page">
+  <div id="blind-conn" class="blind-conn-dot"><span class="dot"></span>连接中</div>
+  <button id="btn-settings" class="blind-settings-btn" type="button" aria-label="设置">设置</button>
 
-    <section id="connect-card" class="card">
+  <main id="blind-surface" class="blind-surface" role="button" tabindex="0" aria-label="轻触屏幕任意处开始语音提问">
+    <div id="blind-state" class="blind-state">轻触屏幕说话</div>
+    <div id="blind-question" class="blind-question" hidden></div>
+    <div id="blind-text" class="blind-text"></div>
+    <div id="blind-watch-tag" class="blind-watch-tag" hidden></div>
+  </main>
+
+  <div class="blind-hint">直接说想问的问题，或说「持续关注……」「停止关注」</div>
+
+  <!-- Minimal Settings Modal (hidden unless tapped) -->
+  <div id="modal-settings" class="modal-backdrop" hidden>
+    <div class="modal">
       <div class="card-head">
-        <h2 class="card-title">配对连接</h2>
-        <span class="card-meta">默认配对码：hjl</span>
+        <h2 class="card-title">配对与备用输入</h2>
+        <button id="btn-close-settings" class="btn btn-sm" type="button">关闭</button>
       </div>
-      <form id="token-form" class="input-row">
-        <input id="token-input" class="input" type="text" placeholder="输入配对码 (默认 hjl)" value="hjl" />
-        <button class="btn btn-primary" type="submit">连接</button>
+      <div class="card-meta" style="margin-bottom:6px;">配对码（默认 hjl）</div>
+      <form id="token-form" class="input-row" style="margin-bottom:14px;">
+        <input id="token-input" class="input" type="text" value="hjl" />
+        <button class="btn btn-primary btn-sm" type="submit">连接</button>
       </form>
-    </section>
-
-    <button id="btn-unlock-audio" class="btn btn-primary" style="width:100%;padding:14px;font-size:15px;">
-      点击开启语音播报
-    </button>
-
-    <button id="btn-ios-fallback" class="ios-fallback" hidden>
-      浏览器拦截了自动朗读，点此立即播报
-    </button>
-
-    <section class="mobile-hero">
-      <div class="card-head">
-        <h2 class="card-title">实时语音字幕</h2>
-        <span id="subtitle-time" class="card-meta">等待播报</span>
-      </div>
-      <div id="subtitle-box" class="mobile-subtitle">连接后，电脑端的视觉回答与持续关注提醒都会在这里自动朗读。</div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2 class="card-title">快捷提问</h2>
-      </div>
-      <div class="quick-row">
-        <button class="btn btn-soft" data-mode="describe">描述环境</button>
-        <button class="btn" data-mode="ocr">读文字</button>
-        <button class="btn" data-mode="identify">识物品</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2 class="card-title">持续关注</h2>
-      </div>
-      <form id="m-watch-form" class="input-row">
-        <input id="m-watch-input" class="input" type="text" placeholder="关注目标，如：前方有人" />
-        <button id="m-watch-start" class="btn btn-primary" type="submit">开启</button>
-        <button id="m-watch-stop" class="btn btn-danger" type="button" hidden>停止</button>
+      <div class="card-meta" style="margin-bottom:6px;">备用文字指令（麦克风不可用时）</div>
+      <form id="fallback-form" class="input-row">
+        <input id="fallback-input" class="input" type="text" placeholder="如：周围有什么 / 持续关注水杯" />
+        <button class="btn btn-soft btn-sm" type="submit">发送</button>
       </form>
-      <div id="m-watch-banner" class="watch-banner" hidden></div>
-    </section>
+    </div>
   </div>
 
-  <div id="toast" class="toast" hidden></div>
-  <script type="module" src="/mobile.js"></script>
+  <script type="module" src="/mobile.js?v=7"></script>
 </body>
 </html>

@@ -24,36 +24,45 @@ export class TunnelManager {
   }
 
   async start(port: number, onUpdate: () => void | Promise<void>): Promise<void> {
-    try {
-      if (!existsSync(cloudflaredBin)) {
-        await installCloudflared(cloudflaredBin, process.env.CLOUDFLARED_VERSION || 'latest');
-      }
-      const tunnel = Tunnel.quick(`http://127.0.0.1:${port}`);
-      this.proc = tunnel;
-      const issuedUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
-        const timer = setTimeout(() => rejectUrl(new Error('Cloudflare 隧道超时未分配 URL')), 45_000);
-        tunnel.on('url', (candidate) => {
-          try {
-            const parsed = new URL(candidate);
-            if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.trycloudflare.com')) {
-              clearTimeout(timer);
-              resolveUrl(parsed.origin);
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        if (!existsSync(cloudflaredBin)) {
+          await installCloudflared(cloudflaredBin, process.env.CLOUDFLARED_VERSION || 'latest');
+        }
+        const tunnel = Tunnel.quick(`http://127.0.0.1:${port}`);
+        this.proc = tunnel;
+        const issuedUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
+          const timer = setTimeout(() => rejectUrl(new Error('Cloudflare 隧道超时未分配 URL')), 45_000);
+          tunnel.on('url', (candidate) => {
+            try {
+              const parsed = new URL(candidate);
+              if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.trycloudflare.com')) {
+                clearTimeout(timer);
+                resolveUrl(parsed.origin);
+              }
+            } catch {
+              /* ignore */
             }
-          } catch {
-            /* ignore */
-          }
+          });
+          tunnel.once('exit', (code) => {
+            clearTimeout(timer);
+            rejectUrl(new Error(`Cloudflare 隧道提前退出 (${String(code)})`));
+          });
         });
-        tunnel.once('exit', (code) => {
-          clearTimeout(timer);
-          rejectUrl(new Error(`Cloudflare 隧道提前退出 (${String(code)})`));
-        });
-      });
-      this.url = issuedUrl;
-      this.error = null;
-      await onUpdate();
-    } catch (err) {
-      this.error = err instanceof Error ? err.message : String(err);
-      await onUpdate();
+        this.url = issuedUrl;
+        this.error = null;
+        await onUpdate();
+        return;
+      } catch (err) {
+        this.stop();
+        this.error = err instanceof Error ? err.message : String(err);
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        await onUpdate();
+      }
     }
   }
 

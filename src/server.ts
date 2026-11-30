@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -47,6 +48,114 @@ const MODE_DEFAULT_QUESTION: Record<DemoMode, string> = {
   identify: '请识别眼前的主要物品是什么。',
   custom: '',
 };
+
+async function synthesizeNeuralMp3(text: string): Promise<Buffer> {
+  const clean = text.replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!clean) throw new Error('朗读文本为空');
+  const voice = process.env.FIRST_SIGHT_TTS_VOICE || 'zh-CN-XiaoxiaoNeural';
+  const pyCode = [
+    'import asyncio, base64, os, sys, edge_tts',
+    'async def run():',
+    '    c = edge_tts.Communicate(os.environ["FS_TTS_TEXT"], voice=os.environ["FS_TTS_VOICE"], rate="+8%")',
+    '    buf = bytearray()',
+    '    async for ch in c.stream():',
+    '        if ch["type"] == "audio": buf.extend(ch["data"])',
+    '    sys.stdout.write(base64.b64encode(bytes(buf)).decode("ascii"))',
+    'asyncio.run(run())',
+  ].join('\n');
+
+  return await new Promise<Buffer>((resolveBuf, rejectBuf) => {
+    const child = spawn('python', ['-c', pyCode], {
+      env: { ...process.env, FS_TTS_TEXT: clean, FS_TTS_VOICE: voice },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const chunks: Buffer[] = [];
+    let errText = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      rejectBuf(new Error('神经网络语音合成超时'));
+    }, 8_000);
+    child.stdout.on('data', (d: Buffer) => chunks.push(d));
+    child.stderr.on('data', (d: Buffer) => { errText += d.toString('utf8'); });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      rejectBuf(err);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        rejectBuf(new Error(`edge-tts 失败 (${String(code)}): ${errText.slice(0, 160)}`));
+        return;
+      }
+      const b64 = Buffer.concat(chunks).toString('ascii').trim();
+      if (!b64) {
+        rejectBuf(new Error('edge-tts 返回空音频'));
+        return;
+      }
+      resolveBuf(Buffer.from(b64, 'base64'));
+    });
+  });
+}
+
+async function synthesizeChineseAudio(text: string): Promise<{ contentType: string; buffer: Buffer }> {
+  try {
+    const buffer = await synthesizeNeuralMp3(text);
+    return { contentType: 'audio/mpeg', buffer };
+  } catch {
+    const buffer = await synthesizeChineseWav(text);
+    return { contentType: 'audio/wav', buffer };
+  }
+}
+
+async function synthesizeChineseWav(text: string): Promise<Buffer> {
+  const clean = text.replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!clean) throw new Error('朗读文本为空');
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Speech',
+    '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    'try { $s.SelectVoice("Microsoft Huihui Desktop") } catch {}',
+    '$s.Rate = 1',
+    '$ms = New-Object System.IO.MemoryStream',
+    '$s.SetOutputToWaveStream($ms)',
+    '$s.Speak($env:FS_TTS_TEXT)',
+    '$s.Dispose()',
+    '[Console]::Out.Write([Convert]::ToBase64String($ms.ToArray()))',
+    '$ms.Dispose()',
+  ].join('; ');
+
+  return await new Promise<Buffer>((resolveBuf, rejectBuf) => {
+    const child = spawn('powershell', ['-NoProfile', '-Command', psScript], {
+      env: { ...process.env, FS_TTS_TEXT: clean },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const chunks: Buffer[] = [];
+    let errText = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      rejectBuf(new Error('语音合成超时'));
+    }, 15_000);
+    child.stdout.on('data', (d: Buffer) => chunks.push(d));
+    child.stderr.on('data', (d: Buffer) => { errText += d.toString('utf8'); });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      rejectBuf(err);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        rejectBuf(new Error(`语音合成失败 (${String(code)}): ${errText.slice(0, 160)}`));
+        return;
+      }
+      const b64 = Buffer.concat(chunks).toString('ascii').trim();
+      if (!b64) {
+        rejectBuf(new Error('语音合成返回空音频'));
+        return;
+      }
+      resolveBuf(Buffer.from(b64, 'base64'));
+    });
+  });
+}
 
 async function readJsonBody(req: IncomingMessage, maxBytes = 2_500_000): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -192,6 +301,7 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
     '/mobile.js': ['mobile.js', 'text/javascript; charset=utf-8', false],
     '/shared.js': ['shared.js', 'text/javascript; charset=utf-8', false],
     '/style.css': ['style.css', 'text/css; charset=utf-8', false],
+    '/manifest.json': ['manifest.json', 'application/manifest+json; charset=utf-8', false],
   };
 
   const server = createServer(async (req, res) => {
@@ -199,7 +309,7 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     );
 
     const replyJson = (status: number, body: unknown) => {
@@ -366,6 +476,22 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
           askBusy = false;
           sseHub.broadcast('state', buildStatePayloadSync());
         }
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/tts') {
+        const text = (url.searchParams.get('text') || '').trim();
+        if (!text || text.length > 500) {
+          replyJson(400, { error: '朗读文本不能为空且不超过 500 字' });
+          return;
+        }
+        const audio = await synthesizeChineseAudio(text);
+        res.writeHead(200, {
+          'Content-Type': audio.contentType,
+          'Content-Length': String(audio.buffer.length),
+          'Cache-Control': 'no-store',
+        });
+        res.end(audio.buffer);
         return;
       }
 
