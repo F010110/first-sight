@@ -84,7 +84,12 @@ function parseVoiceCommand(rawText) {
   let initializedFromState = false;
   let es = null;
   let listening = false;
-  let recognition = null;
+  let transcribing = false;
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let meterCtx = null;
+  let vadTimer = null;
+  let manualStop = false;
   let audioPrimed = false;
 
   const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
@@ -268,9 +273,82 @@ function parseVoiceCommand(rawText) {
     }
   }
 
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function pickRecorderMimeType() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = [
+      'audio/mp4',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+    ];
+    for (const mime of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported(mime)) return mime;
+      } catch {}
+    }
+    return '';
+  }
 
-  function startListening() {
+  function cleanupRecorderResources() {
+    if (vadTimer) {
+      clearInterval(vadTimer);
+      vadTimer = null;
+    }
+    if (meterCtx) {
+      try { meterCtx.close(); } catch {}
+      meterCtx = null;
+    }
+    if (mediaStream) {
+      try { mediaStream.getTracks().forEach((t) => t.stop()); } catch {}
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+    listening = false;
+  }
+
+  function stopRecordingNow(isManual = false) {
+    manualStop = isManual;
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      try { mediaRecorder.stop(); } catch { cleanupRecorderResources(); }
+    } else {
+      cleanupRecorderResources();
+    }
+  }
+
+  async function transcribeAudioBlob(blob) {
+    transcribing = true;
+    setSurfaceState('thinking', '正在识别语音…', null, '');
+    try {
+      const res = await fetch(authedUrl('/api/asr'), {
+        method: 'POST',
+        headers: { 'Content-Type': blob.type || 'audio/mp4' },
+        body: blob,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `语音识别失败 (HTTP ${res.status})`);
+      }
+      const spoken = String(data.text || '').trim();
+      transcribing = false;
+      if (spoken) {
+        executeVoiceText(spoken);
+      } else {
+        setSurfaceState('', '轻触屏幕说话', null, '没听清，请轻触屏幕重试');
+      }
+    } catch (err) {
+      transcribing = false;
+      setSurfaceState('alert', '轻触屏幕说话', null, err?.message || '语音识别失败，请重试');
+    }
+  }
+
+  async function startListening() {
+    if (transcribing) return;
+
+    if (listening) {
+      stopRecordingNow(true);
+      return;
+    }
+
     primeMobileAudio();
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       document.documentElement.requestFullscreen().catch(() => {});
@@ -280,65 +358,133 @@ function parseVoiceCommand(rawText) {
     }
     stopSpeaking();
 
-    if (!SpeechRecognition) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       $('modal-settings').hidden = false;
       $('fallback-input').focus();
       return;
     }
 
-    if (listening && recognition) {
-      try { recognition.stop(); } catch {}
+    vibrate(40);
+    listening = true;
+    manualStop = false;
+    setSurfaceState('listening', '正在聆听…', null, '请说话，说完自动发送（或再点结束）');
+
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      cleanupRecorderResources();
+      if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+        setSurfaceState('alert', '轻触屏幕说话', null, '请允许浏览器使用麦克风权限');
+      } else {
+        setSurfaceState('alert', '轻触屏幕说话', null, '无法打开麦克风，请重试');
+      }
       return;
     }
 
-    vibrate(40);
-
-    recognition = new SpeechRecognition();
-    recognition.lang = 'zh-CN';
-    recognition.interimResults = true;
-    recognition.continuous = false;
-
-    let finalText = '';
-    listening = true;
-    setSurfaceState('listening', '正在聆听…', null, '');
-
-    recognition.onresult = (event) => {
-      let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const t = event.results[i][0]?.transcript || '';
-        if (event.results[i].isFinal) finalText += t;
-        else interim += t;
-      }
-      const preview = (finalText + interim).trim();
-      if (preview) $('blind-text').textContent = preview;
-    };
-
-    recognition.onerror = (event) => {
-      listening = false;
-      if (event.error === 'not-allowed') {
-        handleIncomingSpeak('请允许浏览器使用麦克风权限');
-      } else if (event.error && event.error !== 'no-speech' && event.error !== 'aborted') {
-        setSurfaceState('alert', '轻触屏幕说话', null, `识别异常：${event.error}`);
-      } else {
-        setSurfaceState('', '轻触屏幕说话');
-      }
-    };
-
-    recognition.onend = () => {
-      const spoken = (finalText || $('blind-text').textContent).trim();
-      listening = false;
-      if (spoken) {
-        executeVoiceText(spoken);
-      } else {
-        setSurfaceState('', '轻触屏幕说话');
-      }
-    };
+    const mimeType = pickRecorderMimeType();
+    const chunks = [];
+    let heardSpeech = false;
+    const startedAt = Date.now();
+    let lastSpeechAt = startedAt;
+    let noiseSamples = 0;
+    let noiseFloor = 0.012;
 
     try {
-      recognition.start();
+      mediaRecorder = mimeType
+        ? new MediaRecorder(mediaStream, { mimeType })
+        : new MediaRecorder(mediaStream);
     } catch {
-      listening = false;
-      setSurfaceState('', '轻触屏幕说话');
+      cleanupRecorderResources();
+      $('modal-settings').hidden = false;
+      $('fallback-input').focus();
+      return;
+    }
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    mediaRecorder.onstop = () => {
+      const finalMime = mediaRecorder?.mimeType || mimeType || 'audio/mp4';
+      const didManualStop = manualStop;
+      const didHearSpeech = heardSpeech;
+      cleanupRecorderResources();
+
+      const blob = new Blob(chunks, { type: finalMime });
+      if (blob.size < 400 || (!didHearSpeech && !didManualStop)) {
+        setSurfaceState('', '轻触屏幕说话', null, '没听到说话，轻触屏幕重试');
+        return;
+      }
+      void transcribeAudioBlob(blob);
+    };
+
+    mediaRecorder.onerror = () => {
+      cleanupRecorderResources();
+      setSurfaceState('alert', '轻触屏幕说话', null, '录音异常，请轻触重试');
+    };
+
+    // Lightweight volume monitor for automatic end-of-speech detection
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        meterCtx = new Ctx();
+        if (meterCtx.state === 'suspended') meterCtx.resume().catch(() => {});
+        const src = meterCtx.createMediaStreamSource(mediaStream);
+        const analyser = meterCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        src.connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+
+        vadTimer = setInterval(() => {
+          if (!listening || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          const now = Date.now();
+          const elapsed = now - startedAt;
+
+          if (elapsed < 320) {
+            noiseSamples += 1;
+            noiseFloor = ((noiseFloor * (noiseSamples - 1)) + rms) / noiseSamples;
+            return;
+          }
+
+          const threshold = Math.max(0.022, noiseFloor * 2.2);
+          if (rms > threshold) {
+            if (!heardSpeech) {
+              heardSpeech = true;
+              $('blind-text').textContent = '正在收音… 说完停顿片刻或再点一下发送';
+            }
+            lastSpeechAt = now;
+          } else if (heardSpeech && now - lastSpeechAt >= 1300) {
+            stopRecordingNow(false);
+            return;
+          }
+
+          if (!heardSpeech && elapsed >= 6500) {
+            stopRecordingNow(false);
+          } else if (elapsed >= 15000) {
+            stopRecordingNow(true);
+          }
+        }, 80);
+      }
+    } catch {
+      // If AnalyserNode unavailable, user can still tap again to stop (with 12s cap)
+      vadTimer = setTimeout(() => stopRecordingNow(true), 12000);
+    }
+
+    try {
+      mediaRecorder.start(250);
+    } catch {
+      cleanupRecorderResources();
+      setSurfaceState('alert', '轻触屏幕说话', null, '无法启动录音，请重试');
     }
   }
 

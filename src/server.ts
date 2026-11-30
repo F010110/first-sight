@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { join, resolve } from 'node:path';
+import { LocalAsrWorker } from './asr.js';
 import {
   constantTimeTokenMatch,
   extractRequestToken,
@@ -40,6 +41,7 @@ export interface DemoServerOptions {
   webRoot?: string;
   enableTunnel?: boolean;
   qwenConfigured?: boolean;
+  warmupAsr?: boolean;
 }
 
 const MODE_DEFAULT_QUESTION: Record<DemoMode, string> = {
@@ -157,6 +159,20 @@ async function synthesizeChineseWav(text: string): Promise<Buffer> {
   });
 }
 
+async function readRawBody(req: IncomingMessage, maxBytes = 4_000_000): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error('音频数据过大，请缩短录音时长');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJsonBody(req: IncomingMessage, maxBytes = 2_500_000): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -190,6 +206,7 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
   const sseHub = new SseHub();
   const qrCache = new QrCache();
   const tunnelManager = new TunnelManager();
+  const asrWorker = new LocalAsrWorker(dataRoot);
 
   const history: QaRecord[] = [];
   let askBusy = false;
@@ -479,6 +496,27 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
         return;
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/asr') {
+        const audioBytes = await readRawBody(req, 4_000_000);
+        if (audioBytes.length < 256) {
+          replyJson(200, { text: '', latencyMs: 0 });
+          return;
+        }
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        const ext = ct.includes('webm')
+          ? 'webm'
+          : ct.includes('ogg')
+            ? 'ogg'
+            : ct.includes('wav')
+              ? 'wav'
+              : ct.includes('mpeg') || ct.includes('mp3')
+                ? 'mp3'
+                : 'mp4';
+        const result = await asrWorker.transcribe(audioBytes, ext);
+        replyJson(200, result);
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/tts') {
         const text = (url.searchParams.get('text') || '').trim();
         if (!text || text.length > 500) {
@@ -629,8 +667,12 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
       sseHub.broadcast('state', await buildStatePayload());
     });
   }
+  if (options.warmupAsr) {
+    asrWorker.warmup();
+  }
 
   async function close(): Promise<void> {
+    asrWorker.close();
     watchManager.close();
     tunnelManager.stop();
     sseHub.close();

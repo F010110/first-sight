@@ -18,6 +18,7 @@ async function runCli(): Promise<void> {
     ...(portArg !== undefined ? { port: portArg } : {}),
     ...(hostArg ? { host: hostArg } : {}),
     enableTunnel,
+    warmupAsr: true,
     hubOptions: {
       startCameraProcess: !noCameras,
     },
