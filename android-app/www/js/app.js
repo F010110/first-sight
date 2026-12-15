@@ -4,19 +4,24 @@ import {
   isNativeAndroid,
   loadSettingJson,
   LocalSpeechInput,
+  playAlertCue,
+  playErrorCue,
+  playListenStartCue,
+  playQuickScanCue,
+  playThinkingTick,
   playTone,
   saveSettingJson,
   StreamingLocalTts,
 } from './native-bridge.js';
 import { LocalMemoryPreview } from './memory-preview.js';
+import { routeToSkill } from './skills.js';
 import {
   askViaPcProxy,
   askVlmStreaming,
   checkWatchDirect,
   fetchPcBridgeFrames,
-  needsVisualContext,
-  parseVoiceCommand,
 } from './vlm-client.js';
+import { BoundedWorkingMemory } from './working-memory.js';
 
 const CONFIG_KEY = 'first_sight_app_config_v1';
 const DEFAULT_CONFIG = {
@@ -28,21 +33,53 @@ const DEFAULT_CONFIG = {
   vlmApiKey: '',
   vlmModel: 'qwen3.8-flash',
   ttsRate: 1.15,
+  guardSettings: false,
+};
+
+const SKILL_LABELS = {
+  describe_surroundings: '全景环视',
+  guided_ocr: '读字引导',
+  daily_check: '状态核查',
+  chat_only: '快捷对话',
+  followup_qa: '连续追问',
 };
 
 const $ = (id) => document.getElementById(id);
 
 const tts = new StreamingLocalTts();
 const speechIn = new LocalSpeechInput();
+const workingMemory = new BoundedWorkingMemory({ maxTurns: 4, maxVisualSnapshots: 2 });
 const memoryPreview = new LocalMemoryPreview();
 
 let config = { ...DEFAULT_CONFIG };
 let busy = false;
 let currentAbort = null;
+let thinkingTickTimer = null;
+let thinkingDelayTimer = null;
 let watchTimer = null;
 let watchTarget = '';
 let watchLastEtag = '';
 let watchLastAlertAt = 0;
+let lastRepeatAt = 0;
+
+function stopThinkingCue() {
+  if (thinkingDelayTimer) {
+    clearTimeout(thinkingDelayTimer);
+    thinkingDelayTimer = null;
+  }
+  if (thinkingTickTimer) {
+    clearInterval(thinkingTickTimer);
+    thinkingTickTimer = null;
+  }
+}
+
+function startThinkingCue() {
+  stopThinkingCue();
+  thinkingDelayTimer = setTimeout(() => {
+    playThinkingTick();
+    thinkingTickTimer = setInterval(playThinkingTick, 1500);
+  }, 1200);
+}
 
 function setConnPill(status, label) {
   const pill = $('conn-pill');
@@ -99,6 +136,7 @@ function syncSettingsForm() {
   $('cfg-vlm-model').value = config.vlmModel;
   $('cfg-tts-rate').value = String(config.ttsRate);
   $('tts-rate-val').textContent = Number(config.ttsRate).toFixed(2);
+  $('cfg-guard-settings').checked = Boolean(config.guardSettings);
   tts.setRate(config.ttsRate);
   updateModeStatusLabel();
 }
@@ -137,9 +175,9 @@ function startWatch(target) {
         });
         if (check.found && Date.now() - watchLastAlertAt > 12_000) {
           watchLastAlertAt = Date.now();
-          const msg = `${check.direction}发现${watchTarget}：${check.summary}`;
+          const msg = `${check.direction}发现${watchTarget}，${check.summary}`;
           await hapticTap('HEAVY');
-          playTone(880, 0.12);
+          playAlertCue();
           setSurface('alert', '发现关注目标', `持续关注：${watchTarget}`, msg);
           void tts.speakNow(msg);
         }
@@ -163,26 +201,60 @@ async function acquireFramesForQuestion() {
   return { frames: bridge.frames, missingDirections: bridge.missingDirections || [] };
 }
 
-async function executeQuestion(rawText) {
-  const cmd = parseVoiceCommand(rawText);
-  if (!cmd) {
+async function triggerRepeatLast(forceSlow = false) {
+  const last = workingMemory.lastSpokenAnswer;
+  if (!last) {
+    const msg = '还没有可重读的上一条回答';
+    setSurface('', '轻触屏幕说话', null, msg, '');
+    void tts.speakNow(msg);
+    return;
+  }
+  const now = Date.now();
+  const useSlow = forceSlow || now - lastRepeatAt < 4000;
+  lastRepeatAt = now;
+  const rate = useSlow ? 0.85 : null;
+  await hapticTap('LIGHT');
+  playTone(useSlow ? 520 : 640, 0.06);
+  setSurface('speaking', useSlow ? '慢速重读…' : '正在重读…', useSlow ? '慢速复述（0.85x）' : '复述上一条', last, '本地零延迟重播');
+  await tts.speakNow(last, rate);
+}
+
+async function executeQuestion(rawText, forcedSkill = null) {
+  const routed = forcedSkill || routeToSkill(rawText, { hasPreviousTurn: workingMemory.summaryCount().turns > 0 });
+  if (!routed) {
     setSurface('', '轻触屏幕说话');
     return;
   }
 
-  playTone(540, 0.06);
-  if (cmd.kind === 'watch-stop') {
-    stopWatch();
-    const msg = '已停止持续关注';
-    setSurface('', '轻触屏幕说话', `你说：${rawText}`, msg, '');
+  // Instant local skills (zero network!)
+  if (routed.skill === 'repeat_last') {
+    await triggerRepeatLast(Boolean(routed.slow));
+    return;
+  }
+
+  if (routed.skill === 'clear_context') {
+    workingMemory.clear();
+    const msg = '已开启新话题，清空了刚才的短期对话记忆';
+    playTone(600, 0.07);
+    setSurface('', '轻触屏幕说话', `你说：${routed.rawText}`, msg, '');
     void tts.speakNow(msg);
     return;
   }
 
-  if (cmd.kind === 'watch-start') {
-    startWatch(cmd.target);
-    const msg = `已开始持续关注${cmd.target}，看到后会立刻震动提醒你`;
-    setSurface('', '轻触屏幕说话', `持续关注：${cmd.target}`, msg, '');
+  if (routed.skill === 'watch_stop') {
+    stopWatch();
+    const msg = '已停止持续关注';
+    playTone(520, 0.07);
+    setSurface('', '轻触屏幕说话', `你说：${routed.rawText}`, msg, '');
+    void tts.speakNow(msg);
+    return;
+  }
+
+  if (routed.skill === 'watch_start') {
+    startWatch(routed.target);
+    const msg = `已开始持续关注${routed.target}，发现后会立刻提醒你`;
+    playTone(720, 0.07);
+    setSurface('', '轻触屏幕说话', `持续关注：${routed.target}`, msg, '');
     void tts.speakNow(msg);
     return;
   }
@@ -193,7 +265,11 @@ async function executeQuestion(rawText) {
   currentAbort = new AbortController();
   busy = true;
   await tts.stop();
-  setSurface('thinking', '正在思考…', `你说：${cmd.question}`, '', '');
+  playTone(540, 0.06);
+
+  const skillTag = SKILL_LABELS[routed.skill] || '视觉问答';
+  setSurface('thinking', '正在思考…', `${skillTag}：${routed.question}`, '', '');
+  startThinkingCue();
 
   const t0 = performance.now();
   let frameFetchMs = 0;
@@ -203,35 +279,64 @@ async function executeQuestion(rawText) {
       const res = await askViaPcProxy({
         bridgeUrl: config.bridgeUrl,
         token: config.bridgeToken,
-        question: cmd.question,
+        question: routed.question,
       });
-      setSurface('speaking', '正在播报…', `你说：${cmd.question}`, res.answer, `总耗时 ${res.totalMs}ms · 本地零延迟播报`);
+      stopThinkingCue();
+      workingMemory.recordTurn({
+        skillId: routed.skill,
+        question: routed.question,
+        answer: res.answer,
+        hadFreshFrames: true,
+      });
+      setSurface('speaking', '正在播报…', `${skillTag}：${routed.question}`, res.answer, `总耗时 ${res.totalMs}ms · 本地零延迟播报`);
       await tts.speakNow(res.answer);
-      setSurface('', '轻触屏幕说话', `你说：${cmd.question}`, res.answer);
       return;
     }
 
-    // Phone-direct fast streaming path!
+    // Phone-direct fast streaming path with Skill + Bounded RGB Working Memory!
     let frames = [];
     let missingDirections = [];
-    if (needsVisualContext(cmd.question)) {
+    let previousSnapshot = null;
+
+    if (routed.needFreshFrames) {
       const tf0 = performance.now();
-      setSurface('thinking', '正在获取画面…', `你说：${cmd.question}`, '');
-      const snap = await acquireFramesForQuestion();
-      frames = snap.frames;
-      missingDirections = snap.missingDirections;
-      frameFetchMs = Math.round(performance.now() - tf0);
+      setSurface('thinking', '正在获取画面…', `${skillTag}：${routed.question}`, '');
+      try {
+        const snap = await acquireFramesForQuestion();
+        frames = snap.frames;
+        missingDirections = snap.missingDirections;
+        frameFetchMs = Math.round(performance.now() - tf0);
+      } catch (camErr) {
+        // If user asked a follow-up question and we have a recent RGB snapshot, degrade gracefully!
+        const cached = workingMemory.getLatestSnapshot();
+        if (routed.includePreviousSnapshot && cached) {
+          previousSnapshot = cached;
+        } else {
+          throw camErr;
+        }
+      }
     }
 
-    setSurface('thinking', '正在生成回答…', `你说：${cmd.question}`, '');
+    if (routed.includePreviousSnapshot && !previousSnapshot) {
+      previousSnapshot = workingMemory.getPreviousDistinctSnapshot(frames);
+    }
+
+    const historyMessages =
+      routed.skill === 'describe_surroundings' ? [] : workingMemory.getRecentHistoryMessages();
+
+    setSurface('thinking', '正在生成回答…', `${skillTag}：${routed.question}`, '');
     let firstSpoken = false;
+
     const res = await askVlmStreaming({
       vlmBaseUrl: config.vlmBaseUrl,
       apiKey: config.vlmApiKey,
       model: config.vlmModel,
-      question: cmd.question,
+      skillId: routed.skill,
+      question: routed.question,
       frames,
       missingDirections,
+      historyMessages,
+      previousSnapshot,
       signal: currentAbort.signal,
       onDelta: (partial) => {
         setSurface(firstSpoken ? 'speaking' : 'thinking', firstSpoken ? '正在播报…' : '正在回答…', undefined, partial);
@@ -239,39 +344,72 @@ async function executeQuestion(rawText) {
       onSentence: (sentence) => {
         if (!firstSpoken) {
           firstSpoken = true;
+          stopThinkingCue();
           const firstAudioMs = Math.round(performance.now() - t0);
           setSurface(
             'speaking',
             '正在播报…',
             undefined,
             undefined,
-            `拉图 ${frameFetchMs}ms · 首句开口 ${firstAudioMs}ms`,
+            `${skillTag} · 拉图 ${frameFetchMs}ms · 首句 ${firstAudioMs}ms`,
           );
         }
         tts.enqueue(sentence);
       },
     });
 
+    stopThinkingCue();
+    if (frames.length > 0) {
+      workingMemory.recordVisualSnapshot(frames, missingDirections);
+    }
+    if (res.answer) {
+      workingMemory.recordTurn({
+        skillId: routed.skill,
+        question: routed.question,
+        answer: res.answer,
+        hadFreshFrames: frames.length > 0,
+      });
+    }
+
+    const memStats = workingMemory.summaryCount();
     const totalMs = Math.round(performance.now() - t0);
     setSurface(
       tts.speaking ? 'speaking' : '',
       tts.speaking ? '正在播报…' : '轻触屏幕说话',
-      `你说：${cmd.question}`,
+      `${skillTag}：${routed.question}`,
       res.answer || '已完成',
-      `拉图 ${frameFetchMs}ms · 首字 ${res.firstTokenMs}ms · 总计 ${totalMs}ms`,
+      `${skillTag} · 拉图 ${frameFetchMs}ms · 总计 ${totalMs}ms · 短期记忆 ${memStats.turns}轮`,
     );
   } catch (err) {
+    stopThinkingCue();
     if (err?.name === 'AbortError') return;
+    await hapticTap('HEAVY');
+    playErrorCue();
     const msg = err?.message || '暂时无法回答，请检查设置后重试';
-    setSurface('alert', '轻触屏幕重试', `你说：${cmd.question}`, msg, '');
+    setSurface('alert', '轻触屏幕重试', `${skillTag}：${routed.question}`, msg, '');
     void tts.speakNow(msg);
   } finally {
+    stopThinkingCue();
     busy = false;
     currentAbort = null;
   }
 }
 
-async function handleMainTap() {
+async function triggerQuickPanoramicScan() {
+  if (speechIn.active) await speechIn.stop();
+  if (tts.speaking) await tts.stop();
+  await hapticTap('MEDIUM');
+  playQuickScanCue();
+  await executeQuestion('一键环视周围环境', {
+    skill: 'describe_surroundings',
+    question: '请用两到三句简短口语说明我正前方、左侧和右侧的环境布局和重要物体。',
+    needFreshFrames: true,
+    includePreviousSnapshot: false,
+    rawText: '一键环视周围环境',
+  });
+}
+
+async function handleVoiceTrigger() {
   // Barge-in: tapping while speaking stops TTS immediately and begins listening!
   if (tts.speaking) {
     await tts.stop();
@@ -282,7 +420,7 @@ async function handleMainTap() {
     return;
   }
   await hapticTap('LIGHT');
-  playTone(680, 0.07);
+  playListenStartCue();
   setSurface('listening', '正在聆听…', null, '请直接说话…', '');
 
   await speechIn.start({
@@ -293,8 +431,115 @@ async function handleMainTap() {
       void executeQuestion(txt);
     },
     onError: (msg) => {
+      playErrorCue();
       setSurface('alert', '轻触屏幕说话', null, msg, '');
     },
+  });
+}
+
+/**
+ * Eyes-free full-screen gesture controller:
+ * - Single tap: start voice / interrupt TTS
+ * - Double tap: zero-latency repeat last answer (double tap again -> 0.85x slow re-read)
+ * - Long press (650ms): one-press panoramic 3-cam surroundings scan without speaking
+ */
+function bindBlindGestures(surfaceEl) {
+  let pressTimer = null;
+  let longPressFired = false;
+  let singleTapTimer = null;
+  let lastTapAt = 0;
+
+  const cancelPress = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  surfaceEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    longPressFired = false;
+    cancelPress();
+    pressTimer = setTimeout(() => {
+      longPressFired = true;
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+      }
+      void triggerQuickPanoramicScan();
+    }, 650);
+  });
+
+  surfaceEl.addEventListener('pointerup', () => {
+    cancelPress();
+    if (longPressFired) {
+      longPressFired = false;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTapAt < 300) {
+      // Double tap -> repeat / slow re-read!
+      lastTapAt = 0;
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+      }
+      void triggerRepeatLast(false);
+    } else {
+      lastTapAt = now;
+      // Short window to distinguish double tap while keeping barge-in snappy
+      singleTapTimer = setTimeout(() => {
+        singleTapTimer = null;
+        void handleVoiceTrigger();
+      }, 240);
+    }
+  });
+
+  surfaceEl.addEventListener('pointercancel', cancelPress);
+  surfaceEl.addEventListener('pointerleave', cancelPress);
+}
+
+/**
+ * Optional long-press anti-misclick guard for top-bar Settings / Memory buttons.
+ */
+function bindGuardedTopButton(btnEl, onOpen) {
+  let holdTimer = null;
+  let opened = false;
+
+  btnEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    opened = false;
+    if (!config.guardSettings) return;
+    holdTimer = setTimeout(() => {
+      opened = true;
+      void hapticTap('MEDIUM');
+      onOpen();
+    }, 800);
+  });
+
+  const cancel = (e) => {
+    e.stopPropagation();
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+  };
+
+  btnEl.addEventListener('pointercancel', cancel);
+  btnEl.addEventListener('pointerleave', cancel);
+  btnEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    if (config.guardSettings) {
+      if (!opened) {
+        void tts.speakNow('已开启防误触，请长按按钮打开');
+      }
+      return;
+    }
+    onOpen();
   });
 }
 
@@ -344,23 +589,25 @@ async function init() {
     }
   };
 
-  $('blind-surface').addEventListener('click', () => {
-    void handleMainTap();
-  });
+  bindBlindGestures($('blind-surface'));
 
-  // Hardware volume-down key trigger from Android MainActivity (eyes-free!)
+  // Physical volume keys from Android MainActivity
   window.addEventListener('first-sight-volume-trigger', () => {
-    void handleMainTap();
+    void handleVoiceTrigger();
+  });
+  window.addEventListener('first-sight-quick-scan', () => {
+    void triggerQuickPanoramicScan();
   });
 
-  // Settings modal handlers
-  $('btn-settings').addEventListener('click', (e) => {
-    e.stopPropagation();
+  bindGuardedTopButton($('btn-settings'), () => {
     syncSettingsForm();
     $('modal-settings').hidden = false;
+    void tts.speakNow('已打开设置');
   });
+
   $('btn-close-settings').addEventListener('click', () => {
     $('modal-settings').hidden = true;
+    void tts.speakNow('已返回主界面');
   });
 
   $('cfg-tts-rate').addEventListener('input', (e) => {
@@ -369,7 +616,7 @@ async function init() {
 
   $('btn-test-tts').addEventListener('click', () => {
     tts.setRate(Number($('cfg-tts-rate').value));
-    void tts.speakNow('你好，我是随身视觉助手，本地零延迟语音已就绪。');
+    void tts.speakNow('你好，我是随身视觉助手，本地零延迟外放语音已就绪。');
   });
 
   $('btn-test-bridge').addEventListener('click', async () => {
@@ -396,11 +643,12 @@ async function init() {
       vlmApiKey: $('cfg-vlm-key').value.trim(),
       vlmModel: $('cfg-vlm-model').value.trim() || 'qwen3.8-flash',
       ttsRate: Number($('cfg-tts-rate').value) || 1.15,
+      guardSettings: $('cfg-guard-settings').checked,
     };
     await saveSettingJson(CONFIG_KEY, config);
     syncSettingsForm();
     $('modal-settings').hidden = true;
-    void tts.speakNow('设置已保存');
+    void tts.speakNow('设置已保存，已返回主界面');
   });
 
   $('fallback-text-form').addEventListener('submit', (e) => {
@@ -412,15 +660,16 @@ async function init() {
     void executeQuestion(val);
   });
 
-  // Memory Preview modal handlers
-  $('btn-memory').addEventListener('click', (e) => {
-    e.stopPropagation();
+  bindGuardedTopButton($('btn-memory'), () => {
     renderMemoryList();
     void refreshSpatialStatus();
     $('modal-memory').hidden = false;
+    void tts.speakNow('已打开记忆预览');
   });
+
   $('btn-close-memory').addEventListener('click', () => {
     $('modal-memory').hidden = true;
+    void tts.speakNow('已返回主界面');
   });
 
   $('memory-observe-form').addEventListener('submit', (e) => {
@@ -457,7 +706,7 @@ async function init() {
   });
 
   if (isNativeAndroid()) {
-    $('bottom-hint').textContent = '安卓原生模式 · 音量下键或轻触全屏说话 · 零延迟本地语音';
+    $('bottom-hint').textContent = '音量下键说话 · 音量上键一键环视 · 双击重读/慢读 · 本地外放零延迟';
   }
 }
 

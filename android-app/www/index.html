@@ -24,17 +24,17 @@
     class="blind-surface"
     role="button"
     tabindex="0"
-    aria-label="轻触屏幕任意处开始说话，播报时轻触可立即打断"
+    aria-label="单击说话或打断播报，双击重读上一条，长按一键环视周围"
   >
     <div id="blind-state" class="blind-state">轻触屏幕说话</div>
     <div id="blind-latency" class="blind-latency" hidden></div>
     <div id="blind-question" class="blind-question" hidden></div>
-    <div id="blind-text" class="blind-text">直接提问，或说「持续关注水杯」「停止关注」</div>
+    <div id="blind-text" class="blind-text">单击说话 · 双击重读 · 长按一键环视周围</div>
     <div id="blind-watch-tag" class="blind-watch-tag" hidden></div>
   </main>
 
   <footer class="bottom-hint" id="bottom-hint">
-    按音量下键或轻触全屏说话 · 本地原生零延迟语音播报
+    音量下键说话 · 音量上键一键环视 · 双击重读/慢读 · 本地外放零延迟
   </footer>
 
   <!-- Settings Modal -->
@@ -97,7 +97,14 @@
             <input id="cfg-tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="1.15" />
             <button id="btn-test-tts" class="btn-secondary" type="button">试听</button>
           </div>
-          <div class="field-hint">使用安卓系统原生 TextToSpeech，边生成边按句播报，彻底消除 10 秒延迟。</div>
+          <div class="field-hint">使用安卓系统原生 TextToSpeech 外放播报，边生成边按句朗读，双击主屏可零延迟重读/慢读。</div>
+        </div>
+
+        <div class="field-group">
+          <label class="inline-row" style="justify-content: flex-start; gap: 10px;">
+            <input id="cfg-guard-settings" type="checkbox" style="width: auto;" />
+            <span>盲操防误触（开启后需长按 0.8 秒才能打开“设置/记忆”）</span>
+          </label>
         </div>
 
         <div class="form-actions">

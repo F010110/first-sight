@@ -11,9 +11,9 @@ export function isNativeAndroid() {
   return Boolean(window.Capacitor?.isNativePlatform?.() && window.Capacitor?.getPlatform?.() === 'android');
 }
 
-// Gentle WebAudio feedback tone for eyes-free use
+// Gentle WebAudio feedback tones for eyes-free speaker use
 let audioCtx = null;
-export function playTone(freq = 660, duration = 0.08) {
+export function playTone(freq = 660, duration = 0.08, volume = 0.09) {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
@@ -23,13 +23,38 @@ export function playTone(freq = 660, duration = 0.08) {
     const gain = audioCtx.createGain();
     osc.type = 'sine';
     osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
     osc.connect(gain);
     gain.connect(audioCtx.destination);
     osc.start();
     osc.stop(audioCtx.currentTime + duration);
   } catch {}
+}
+
+export function playListenStartCue() {
+  playTone(620, 0.06, 0.09);
+  setTimeout(() => playTone(840, 0.07, 0.09), 65);
+}
+
+export function playQuickScanCue() {
+  playTone(540, 0.06, 0.09);
+  setTimeout(() => playTone(720, 0.06, 0.09), 70);
+  setTimeout(() => playTone(920, 0.08, 0.09), 140);
+}
+
+export function playThinkingTick() {
+  playTone(460, 0.045, 0.035);
+}
+
+export function playErrorCue() {
+  playTone(340, 0.1, 0.1);
+  setTimeout(() => playTone(260, 0.12, 0.1), 120);
+}
+
+export function playAlertCue() {
+  playTone(880, 0.09, 0.11);
+  setTimeout(() => playTone(1040, 0.12, 0.11), 110);
 }
 
 export async function hapticTap(style = 'LIGHT') {
@@ -107,26 +132,26 @@ export class StreamingLocalTts {
     }
   }
 
-  enqueue(sentence) {
+  enqueue(sentence, overrideRate = null) {
     const clean = String(sentence || '')
       .replace(/[*_`#>]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) return;
-    this.queue.push(clean);
+    this.queue.push({ text: clean, rate: overrideRate });
     if (!this.speaking) {
       void this._drain(this.epoch);
     }
   }
 
-  async speakNow(text) {
+  async speakNow(text, overrideRate = null) {
     await this.stop();
     const parts = String(text || '')
       .split(/(?<=[。！？!?；;])/)
       .map((s) => s.trim())
       .filter(Boolean);
     if (!parts.length) return;
-    for (const p of parts) this.enqueue(p);
+    for (const p of parts) this.enqueue(p, overrideRate);
   }
 
   async _drain(runEpoch) {
@@ -135,7 +160,7 @@ export class StreamingLocalTts {
     while (this.queue.length > 0 && runEpoch === this.epoch) {
       const next = this.queue.shift();
       if (!next) continue;
-      await this._speakOne(next, runEpoch);
+      await this._speakOne(next.text, runEpoch, next.rate);
     }
     if (runEpoch === this.epoch) {
       this.speaking = false;
@@ -143,15 +168,16 @@ export class StreamingLocalTts {
     }
   }
 
-  async _speakOne(text, runEpoch) {
+  async _speakOne(text, runEpoch, overrideRate = null) {
     if (runEpoch !== this.epoch) return;
+    const useRate = overrideRate ? Math.min(1.6, Math.max(0.7, overrideRate)) : this.rate;
     const TTS = getCapPlugin('TextToSpeech');
     if (TTS?.speak) {
       try {
         await TTS.speak({
           text,
           lang: 'zh-CN',
-          rate: this.rate,
+          rate: useRate,
           pitch: 1.0,
           volume: 1.0,
           category: 'ambient',
@@ -166,7 +192,7 @@ export class StreamingLocalTts {
       try {
         const u = new SpeechSynthesisUtterance(text);
         u.lang = 'zh-CN';
-        u.rate = this.rate;
+        u.rate = useRate;
         const voices = window.speechSynthesis.getVoices() || [];
         const zh = voices.find((v) => /^zh[-_]CN/i.test(v.lang)) || voices.find((v) => /^zh/i.test(v.lang));
         if (zh) u.voice = zh;

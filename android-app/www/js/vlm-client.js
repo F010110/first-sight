@@ -1,36 +1,16 @@
 /**
  * Phone-first VLM & Camera Bridge Client.
  * - PC is ONLY contacted to fetch latest camera frames via GET /api/bridge/frames (with ETag).
- * - Non-visual chitchat skips camera fetching entirely for instant response.
- * - Qwen API is called directly from the phone with SSE streaming (`stream: true`)
- *   so sentence 1 starts speaking on local Android TTS within ~1-2 seconds!
+ * - Supports Skill-specific prompts and Bounded Short-Term RGB Working Memory (multi-turn follow-up).
+ * - Streams Qwen SSE directly from the phone so Android native TTS starts speaking sentence 1 immediately.
  */
+import { BASE_SYSTEM_PROMPT, getSkillInstruction } from './skills.js';
 
 const DIRECTION_LABELS = {
   front: '正前方 (front)',
   left: '左侧 (left)',
   right: '右侧 (right)',
 };
-
-const SYSTEM_PROMPT = [
-  '你是佩戴在用户身边的“First-Sight”随身视觉助手，服务于视障与低视力用户。',
-  '除正常对话外，你拥有两项特殊技能：①「观察周围」（借助佩戴在头部的正前方、左侧、右侧视角或手机视角查看环境、物品与文字）；②「持续关注」（用户说出“持续关注某目标”时由系统持续监测并主动提醒）。',
-  '回答约束：',
-  '1. 默认自然友好地回复，不要在用户没问环境时强行描述画面；当用户需要观察周围、找东西、读文字或询问眼前内容时，结合画面准确作答。',
-  '2. 结合图像回答时，使用以用户身体为中心的相对方位（如正前方、左侧、右侧），仅描述确实看到的内容，看不清或缺失方向如实说明，不得编造。',
-  '3. 不做“可以安全走过去/安全过马路”之类的通行安全保证。',
-  '4. 输出直接用于手机语音朗读：请用简洁自然的中文口语短句（2到4句），不要使用 Markdown 符号。',
-].join('\n');
-
-const PURE_CHAT_RE =
-  /^(?:你好|您好|哈喽|嗨|在吗|你是谁|你叫什么|介绍一下你自己|谢谢|感谢|再见|拜拜|几点了|现在几点|今天几号|星期几|天气怎么样)[？?！!。.]*$/;
-
-export function needsVisualContext(question) {
-  const q = String(question || '').trim();
-  if (!q) return false;
-  if (PURE_CHAT_RE.test(q)) return false;
-  return true;
-}
 
 export function cleanSpokenText(raw) {
   return String(raw || '')
@@ -40,25 +20,6 @@ export function cleanSpokenText(raw) {
     .replace(/\n+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
-}
-
-export function parseVoiceCommand(rawText) {
-  const text = String(rawText || '').trim();
-  if (!text) return null;
-
-  if (/^(?:请|帮我)?(?:停止|取消|关闭|结束|别|不要|不用)(?:持续)?(?:关注|盯|看)/.test(text)) {
-    return { kind: 'watch-stop' };
-  }
-
-  const watchMatch = text.match(
-    /^(?:请|帮我|给我)?(?:一直|持续|帮我)?(?:关注一下|关注|盯着|看着|留意一下|留意)(?:一下)?[：:，,\s]*(.+)$/,
-  );
-  if (watchMatch && watchMatch[1]) {
-    const target = watchMatch[1].replace(/[。！？!?]+$/, '').trim();
-    if (target) return { kind: 'watch-start', target };
-  }
-
-  return { kind: 'ask', question: text };
 }
 
 function normalizeBaseUrl(url) {
@@ -95,15 +56,18 @@ export async function fetchPcBridgeFrames(bridgeUrl, token, lastEtag = '') {
 
 /**
  * Direct Streaming VLM request from phone -> Qwen OpenAI-compatible API.
- * Calls `onSentence(sentence)` the instant each sentence finishes so local Android TTS speaks immediately!
+ * Supports multi-turn history messages + current frames + optional previous RGB snapshot for follow-ups.
  */
 export async function askVlmStreaming({
   vlmBaseUrl,
   apiKey,
   model,
+  skillId,
   question,
   frames,
   missingDirections,
+  historyMessages = [],
+  previousSnapshot = null,
   onDelta,
   onSentence,
   signal,
@@ -113,7 +77,29 @@ export async function askVlmStreaming({
     throw new Error('请先在“设置”中填写大模型 API 地址与 API Key，或切换为电脑代理模式');
   }
 
+  const skillGuide = getSkillInstruction(skillId);
   const userContent = [];
+
+  if (previousSnapshot && previousSnapshot.frames?.length) {
+    const secAgo = Math.max(1, Math.round((Date.now() - previousSnapshot.atMs) / 1000));
+    userContent.push({
+      type: 'text',
+      text: `【历史参考画面：拍摄于约 ${secAgo} 秒前，仅供连续追问或对比参考，不能冒充当前状态】`,
+    });
+    // Include front frame (or first available) of previous snapshot to keep prompt fast and compact
+    const prevFrames = previousSnapshot.frames.slice(0, 2);
+    for (const pf of prevFrames) {
+      userContent.push({
+        type: 'text',
+        text: `[历史视角: ${DIRECTION_LABELS[pf.direction] || pf.direction}]`,
+      });
+      userContent.push({
+        type: 'image_url',
+        image_url: { url: `data:image/jpeg;base64,${pf.jpegBase64}` },
+      });
+    }
+  }
+
   if (frames && frames.length > 0) {
     const attached = frames.map(
       (f) => `${DIRECTION_LABELS[f.direction] || f.direction}（${((f.ageMs || 0) / 1000).toFixed(1)}秒前）`,
@@ -121,20 +107,30 @@ export async function askVlmStreaming({
     const missingLine =
       missingDirections && missingDirections.length > 0
         ? `当前缺失以下视角：${missingDirections.map((d) => DIRECTION_LABELS[d] || d).join('、')}，严禁编造缺失方向。`
-        : '当前视角已就绪。';
+        : '当前所有在线视角已附上。';
     userContent.push({
       type: 'text',
-      text: `已附上视角：${attached.join('；')}。\n${missingLine}\n用户说：“${question}”`,
+      text: `${skillGuide}\n【当前实时画面】已附上视角：${attached.join('；')}。\n${missingLine}\n用户说：“${question}”`,
     });
     for (const f of frames) {
+      userContent.push({
+        type: 'text',
+        text: `[当前视角: ${DIRECTION_LABELS[f.direction] || f.direction}]`,
+      });
       userContent.push({
         type: 'image_url',
         image_url: { url: `data:image/jpeg;base64,${f.jpegBase64}` },
       });
     }
   } else {
-    userContent.push({ type: 'text', text: question });
+    userContent.push({ type: 'text', text: `${skillGuide}\n用户说：“${question}”` });
   }
+
+  const messages = [
+    { role: 'system', content: BASE_SYSTEM_PROMPT },
+    ...historyMessages,
+    { role: 'user', content: userContent },
+  ];
 
   const startedAt = performance.now();
   const res = await fetch(`${base}/chat/completions`, {
@@ -149,10 +145,7 @@ export async function askVlmStreaming({
       enable_thinking: false,
       temperature: 0.2,
       max_tokens: 380,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userContent },
-      ],
+      messages,
     }),
     signal,
   });
@@ -163,12 +156,12 @@ export async function askVlmStreaming({
   }
 
   if (!res.body) {
-    // Fallback if non-streaming response body
     const json = await res.json();
     const full = cleanSpokenText(json?.choices?.[0]?.message?.content || '');
     onDelta?.(full);
     if (full) onSentence?.(full);
-    return { answer: full, firstTokenMs: Math.round(performance.now() - startedAt), totalMs: Math.round(performance.now() - startedAt) };
+    const ms = Math.round(performance.now() - startedAt);
+    return { answer: full, firstTokenMs: ms, totalMs: ms };
   }
 
   const reader = res.body.getReader();
@@ -241,15 +234,16 @@ export async function askViaPcProxy({ bridgeUrl, token, question }) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `电脑服务请求失败 (HTTP ${res.status})`);
+  const ms = Math.round(performance.now() - startedAt);
   return {
     answer: cleanSpokenText(data.spokenText || data.answer || ''),
-    firstTokenMs: Math.round(performance.now() - startedAt),
-    totalMs: Math.round(performance.now() - startedAt),
+    firstTokenMs: ms,
+    totalMs: ms,
   };
 }
 
 /**
- * Direct phone-side Watch target check (uses ETag to skip unchanged frames).
+ * Direct phone-side Watch target check with directional cue.
  */
 export async function checkWatchDirect({ vlmBaseUrl, apiKey, model, target, frames }) {
   const base = normalizeBaseUrl(vlmBaseUrl);
@@ -257,7 +251,7 @@ export async function checkWatchDirect({ vlmBaseUrl, apiKey, model, target, fram
   const content = [
     {
       type: 'text',
-      text: `监测目标：${target}。只有目标在画面中清晰可见时才返回 found=true。严格输出 JSON：{"found":boolean,"direction":"正前方"|"左侧"|"右侧"|"未知","summary":"不超过30字中文口语"}`,
+      text: `监测目标：${target}。只有目标在画面中清晰可见时才返回 found=true。严格输出 JSON：{"found":boolean,"direction":"正前方"|"左侧"|"右侧"|"未知","summary":"不超过30字中文口语，说明具体相对方位"}`,
     },
     ...frames.map((f) => ({
       type: 'image_url',

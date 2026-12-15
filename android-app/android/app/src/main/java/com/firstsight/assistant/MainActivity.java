@@ -13,19 +13,30 @@ public class MainActivity extends BridgeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    private void dispatchJsEvent(String eventName) {
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().post(() ->
+                this.bridge.getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new Event('" + eventName + "'));",
+                    null
+                )
+            );
+        }
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // Physical Volume-Down button triggers voice input / interrupts TTS eyes-free
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.getRepeatCount() == 0) {
-            if (this.bridge != null && this.bridge.getWebView() != null) {
-                this.bridge.getWebView().post(() ->
-                    this.bridge.getWebView().evaluateJavascript(
-                        "window.dispatchEvent(new Event('first-sight-volume-trigger'));",
-                        null
-                    )
-                );
+        if (event.getRepeatCount() == 0) {
+            // Physical Volume-Down: start listening or immediately interrupt TTS
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                dispatchJsEvent("first-sight-volume-trigger");
+                return true;
             }
-            return true;
+            // Physical Volume-Up: one-press eyes-free 3-cam panoramic briefing
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                dispatchJsEvent("first-sight-quick-scan");
+                return true;
+            }
         }
         return super.onKeyDown(keyCode, event);
     }
