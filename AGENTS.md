@@ -1,15 +1,15 @@
-# Project Instructions (First Sight · 课内演示版)
+# Project Instructions (First-Sight)
 
 ## 文档与架构分工
 
-1. 开始工作先读 `docs/active/README.md`、`docs/active/01-course-architecture.md`、`docs/active/02-design-rationale.md`，再看 `TODO.md`。
-2. `docs/active/` 保存课内版有效架构与设计边界；原科研阶段文档与历史进度已归档在 `docs/archive/`（只作追溯，不再作为当前开发任务恢复）。
-3. `TODO.md` 记录当前课内工程状态、验证结果、已知限制与待办。
+1. 开始工作先读 `README.md`、`docs/active/01-course-architecture.md`、`docs/active/02-design-rationale.md` 与 `TODO.md`。
+2. 安卓客户端开发说明见 `android-app/README.md`。
+3. 历史早期科研文档已保留在本地 Git 备份分支 `archive/pre-android-cleanup-2026-12-15` 与 `archive/pre-course-cleanup-2026-11-23`，不再在 `main` 分支维护。
 
 ## 严格安全与保留边界
 
-- **禁止扫描、读取或改写私有/独立目录**：`cam/local/`、`research/`、`datasets/`（保持不动，不自动清理、搬迁或提交）。
-- **禁止破坏历史归档与冻结资产**：不删除 `docs/archive/`、不移动或重推现有 Git 标签、不删除与课内演示无关的既有历史备份分支。
-- **不擅自调用付费 API**：测试和回归必须使用本地模拟/桩实现，严禁在自动化测试中自动调用真实 Qwen 付费接口。
-- **尊重环境配置**：`QWEN_API_KEY` 与 `QWEN_BASE_URL` 由用户本机环境变量提供，禁止在代码中硬编码或覆盖为通用端点。
-- **本地输出路径隔离**：课内演示的运行时缓存、主机 IP 记录与会话回放统一写入 `run/course-demo/`，不混写其他 `run/` 历史实验目录。
+- **禁止修改独立科研仓库**：本仓库（`VLM` / `first-sight`）开发与整理不跨仓改动 `Map-Memory`。
+- **禁止改写或提交私有/本地目录**：`cam/local/`、`datasets/`、`run/`、本地遗留 `research/` 保持不动且不提交至远端。
+- **不擅自调用付费 API**：自动化测试必须使用本地模拟/桩实现，严禁自动调用真实付费接口。
+- **禁止硬编码密钥**：`QWEN_API_KEY`、`QWEN_BASE_URL` 由本机环境变量或手机端本地设置提供，严禁写入源码。
+- **空间记忆与在线学习边界**：`src/spatial/` 与 `src/memory/` 当前为接口预留与部分预览实现，未经明确要求不强制介入主问答链路以免引入延迟。

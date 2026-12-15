@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <title>First-Sight · 随身视觉助手</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="app-body">
+  <header class="top-bar" aria-label="状态与功能栏">
+    <div id="conn-pill" class="status-pill">
+      <span class="dot"></span>
+      <span id="conn-label">手机直连</span>
+    </div>
+    <div class="top-actions">
+      <button id="btn-memory" class="top-btn" type="button" aria-label="空间记忆预览">记忆</button>
+      <button id="btn-settings" class="top-btn" type="button" aria-label="打开设置">设置</button>
+    </div>
+  </header>
+
+  <main
+    id="blind-surface"
+    class="blind-surface"
+    role="button"
+    tabindex="0"
+    aria-label="轻触屏幕任意处开始说话，播报时轻触可立即打断"
+  >
+    <div id="blind-state" class="blind-state">轻触屏幕说话</div>
+    <div id="blind-latency" class="blind-latency" hidden></div>
+    <div id="blind-question" class="blind-question" hidden></div>
+    <div id="blind-text" class="blind-text">直接提问，或说「持续关注水杯」「停止关注」</div>
+    <div id="blind-watch-tag" class="blind-watch-tag" hidden></div>
+  </main>
+
+  <footer class="bottom-hint" id="bottom-hint">
+    按音量下键或轻触全屏说话 · 本地原生零延迟语音播报
+  </footer>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal-backdrop" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="modal-head">
+        <h2>连接与语音设置</h2>
+        <button id="btn-close-settings" class="btn-ghost" type="button">关闭</button>
+      </div>
+
+      <form id="settings-form" class="form-stack">
+        <div class="field-group">
+          <label for="cfg-exec-mode">推理与语音架构</label>
+          <select id="cfg-exec-mode">
+            <option value="phone-direct">手机直连（推荐：本地零延迟语音 + 直连大模型，电脑仅传图）</option>
+            <option value="pc-proxy">兼容旧模式（经电脑代理大模型，播报仍用手机本地语音）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-camera-source">画面来源</label>
+          <select id="cfg-camera-source">
+            <option value="pc-bridge">电脑三摄帽桥接（仅从电脑拉取最新压缩帧）</option>
+            <option value="phone-camera">手机自带摄像头（完全脱离电脑独立运行）</option>
+          </select>
+        </div>
+
+        <div class="field-group" id="group-pc-bridge">
+          <label for="cfg-bridge-url">电脑三摄桥接地址（局域网 IP 优先，如 http://192.168.137.1:8890）</label>
+          <div class="inline-row">
+            <input id="cfg-bridge-url" type="url" placeholder="http://192.168.137.1:8890" />
+            <button id="btn-test-bridge" class="btn-secondary" type="button">测连</button>
+          </div>
+          <div id="bridge-test-msg" class="field-hint"></div>
+        </div>
+
+        <div class="field-group" id="group-pc-token">
+          <label for="cfg-bridge-token">电脑配对码（默认 hjl）</label>
+          <input id="cfg-bridge-token" type="text" placeholder="hjl" />
+        </div>
+
+        <div class="field-group" id="group-vlm-url">
+          <label for="cfg-vlm-url">大模型 API Base URL（OpenAI 兼容，手机直连）</label>
+          <input id="cfg-vlm-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+        </div>
+
+        <div class="field-group" id="group-vlm-key">
+          <label for="cfg-vlm-key">大模型 API Key（仅存本机）</label>
+          <input id="cfg-vlm-key" type="password" placeholder="sk-..." autocomplete="off" />
+        </div>
+
+        <div class="field-group" id="group-vlm-model">
+          <label for="cfg-vlm-model">模型名称</label>
+          <input id="cfg-vlm-model" type="text" placeholder="qwen3.8-flash" />
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-tts-rate">手机本地语音语速：<span id="tts-rate-val">1.15</span>x</label>
+          <div class="inline-row">
+            <input id="cfg-tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="1.15" />
+            <button id="btn-test-tts" class="btn-secondary" type="button">试听</button>
+          </div>
+          <div class="field-hint">使用安卓系统原生 TextToSpeech，边生成边按句播报，彻底消除 10 秒延迟。</div>
+        </div>
+
+        <div class="form-actions">
+          <button class="btn-primary" type="submit">保存设置</button>
+        </div>
+      </form>
+
+      <hr class="divider" />
+
+      <form id="fallback-text-form" class="field-group">
+        <label for="fallback-input">备用文字提问（无需麦克风）</label>
+        <div class="inline-row">
+          <input id="fallback-input" type="text" placeholder="如：周围有什么 / 持续关注水杯" />
+          <button class="btn-primary" type="submit">发送</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Partial Spatial Memory & Online Learning Preview Modal -->
+  <div id="modal-memory" class="modal-backdrop" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="空间记忆与在线学习预览">
+      <div class="modal-head">
+        <h2>空间记忆与在线学习（实验预览）</h2>
+        <button id="btn-close-memory" class="btn-ghost" type="button">关闭</button>
+      </div>
+
+      <div class="preview-banner">
+        <strong>部分实现 · 暂未接入主问答</strong>：深度相机接口已预留，当前模块独立运行，不影响主交互速度。
+      </div>
+
+      <div class="spatial-card" id="spatial-status-box">
+        深度/位姿接口状态：RGB 占位模式（等待深度相机接入 /api/spatial/ingest）
+      </div>
+
+      <form id="memory-observe-form" class="form-stack">
+        <div class="inline-row">
+          <input id="mem-entity" type="text" placeholder="物品，如：水杯" />
+          <input id="mem-place" type="text" placeholder="地点，如：客厅茶几" />
+        </div>
+        <div class="inline-row">
+          <select id="mem-state">
+            <option value="PRESENT">看见了（PRESENT）</option>
+            <option value="ABSENT_VERIFIED">看过确认不在（ABSENT）</option>
+            <option value="NOT_OBSERVED">未覆盖（NOT_OBSERVED）</option>
+          </select>
+          <button class="btn-primary" type="submit">记一条</button>
+        </div>
+      </form>
+
+      <form id="memory-query-form" class="inline-row" style="margin-top: 10px;">
+        <input id="mem-query-entity" type="text" placeholder="查询物品规律，如：水杯" />
+        <button class="btn-secondary" type="submit">查估计</button>
+      </form>
+
+      <div id="mem-query-result" class="mem-result" hidden></div>
+      <div id="mem-list" class="mem-list"></div>
+
+      <div class="form-actions" style="margin-top: 10px;">
+        <button id="btn-clear-memory" class="btn-danger" type="button">清空本地记忆记录</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

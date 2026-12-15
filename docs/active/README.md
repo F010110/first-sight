@@ -1,14 +1,15 @@
-# 活跃架构设计（First Sight 课内演示版）
+# 活跃架构设计（First-Sight）
 
-本目录保存当前**课内演示项目**的有效架构契约与设计理由。原科研线复杂持续空间记忆架构已完整归档至 [spatial-memory-active-2026-11-23](../archive/spatial-memory-active-2026-11-23/README.md)，本版本不再引入长期地点身份建图、跨小时重访、ULVN 或 Pi 持续空间会话。
+本目录记录当前 **手机优先低延迟交互 + 安卓 App + 电脑三摄桥接** 架构与设计边界。
 
 ## 有效文件
 
-1. [课内版系统架构](01-course-architecture.md)：三摄硬件采集与 IP 自动定位、模块化后端服务、Qwen 多视角视觉问答、Watch 持续关注、手机端 SSE 语音伴侣与只读会话回放。
-2. [设计理由与边界](02-design-rationale.md)：为何剥离复杂空间建模、如何保证换教室 IP 可恢复、隐私与安全边界、以及 iPhone/Android 语音播报兼容性设计。
+1. [系统架构](01-course-architecture.md)：安卓原生低延迟流式语音链路、电脑极简三摄桥接（`/api/bridge/frames`）、深度接口预留（`/api/spatial/ingest`）与部分实现的独立记忆模块（`/api/memory/*`）。
+2. [设计理由与边界](02-design-rationale.md)：为何将 ASR/VLM/TTS 下沉到手机端、为何暂不将空间记忆强行接入主问答、隐私安全与无障碍边界。
 
 ## 配套文档
 
 - **项目总览**：[README.md](../../README.md)
+- **安卓客户端指南**：[android-app/README.md](../../android-app/README.md)
 - **当前状态与待办**：[TODO.md](../../TODO.md)
-- **明天演示操作手册**：[course-demo-quickstart.md](../course-demo-quickstart.md)
+- **三摄排查手册**：[course-demo-quickstart.md](../course-demo-quickstart.md)

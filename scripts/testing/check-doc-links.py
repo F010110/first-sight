@@ -7,6 +7,7 @@ sources = [
     root / 'README.md',
     root / 'TODO.md',
     root / 'AGENTS.md',
+    root / 'android-app' / 'README.md',
     root / 'docs' / 'README.md',
     root / 'docs' / 'course-demo-quickstart.md',
     *sorted((root / 'docs' / 'active').glob('*.md')),

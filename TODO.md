@@ -1,14 +1,21 @@
-# 当前工作与状态（课内版）
+# 当前工作与状态
 
-> 原科研阶段（至 2026-11-17）完整工作日志已归档至 [TODO-research-2026-11-23.md](docs/archive/TODO-research-2026-11-23.md)；本文件仅维护当前课内演示项目的状态与待办。
+## 已完成（2026-12-15）
 
-- **前端演示舞台重构、文档同步与推送准备完成（2026-11-23）**：
-  - 将 `web/` 重构为统一模块化前端：`shared.js`、`style.css`、`index.html`+`desktop.js`、`mobile.html`+`mobile.js`、`replay.html`+`replay.js`；[src/server.ts](src/server.ts) 暴露 `/shared.js` 路由。
-  - 主控台新增 **4 步实时状态栏**（硬件三摄采集 → 电脑计算调度 → 网页画面与输出 → 手机语音播报）、**最新输出高亮区（Hero Spotlight）**、可折叠 **设备与扫码配置抽屉** 及一键 **演示模式**（投影全屏聚焦）。
-  - 同步更新 `README.md`、`docs/active/01-course-architecture.md`、`docs/active/02-design-rationale.md`、`docs/course-demo-quickstart.md`。
-  - 免费校验覆盖：`typecheck`、`build`、`npm test`（5/5）、`npm run test:cam`（2/2）、JS 语法检查与文档链接检查均通过，随后提交并推送至 `origin/main`（不改动 `docs/archive/`、原有标签、`cam/local/`、`datasets/` 与 `research/`）。
+- **安卓可下载应用工程落地（`android-app/`）**：
+  - 基于 Capacitor 构建原生 Android 工程，集成原生 `TextToSpeech`、`SpeechRecognition`、`Camera`、`Haptics`、`Preferences`，并在 `MainActivity.java` 注入屏幕常亮与**音量下键盲操触发说话**；
+  - 实现**手机优先低延迟交互**：手机直接 SSE 流式调用 Qwen API，每生成一句立刻进入本机原生 TTS 队列开口播报，彻底解决此前“文字出现后等近 10 秒才出声”的问题；
+  - 支持双模式切换：**电脑三摄桥接模式**（电脑仅做极简拉图）与 **手机自带摄像头单机模式**（脱离电脑也能用）；
+  - 配置 GitHub Actions 自动编译工作流（`.github/workflows/build-android-apk.yml`），推送后自动产出可下载 `app-debug.apk`。
+- **电脑端极简桥接 + 深度/记忆接口预留（`src/`）**：
+  - 新增 CORS 跨域支持与 `GET /api/bridge/frames`（零落盘 + `ETag 304`），并给网页兜底 `/api/tts` 增加 LRU 缓存与 `1.8s` 前端防卡死回退；
+  - 新增 `src/spatial/`（预留 `DepthFrame` / `Pose6DoF` / `ImuSample` 接收契约 `POST /api/spatial/ingest`）；
+  - 新增 `src/memory/` 与 App 内「记忆」实验预览抽屉（三态观测与漂移降权基础实现，暂不介入主问答链）。
+- **仓库整理与清理**：
+  - 原历史科研归档与旧实验脚本已保留在本地备份分支 `archive/pre-android-cleanup-2026-12-15`，`main` 分支已移除 590+ 过时文件并同步更新全部活跃文档。
 
-- **仓库清理、归档与模块化重构完成（2026-11-23）**：
-  - 本地保护性备份分支 `archive/pre-course-cleanup-2026-11-23` 指向清理前快照 `558810e`；原 `docs/active/`、科研文档、`TODO.md` 及根目录临时研究材料归档在 `docs/archive/`。
-  - 后端重构为 `src/` 下模块化结构（`types.ts`、`auth.ts`、`sse-hub.ts`、`tunnel.ts`、`camera-hub.ts`、`recording/session-store.ts`、`vision/qwen-vision.ts`、`vision/watch-manager.ts`、`server.ts`、`index.ts`），新增 Watch 持续目标关注与只读回放。
-  - 待现场验收（需实机与网络环境）：三台 ESP32-S3 在明天演示现场的自动 IP 重定位实测、iPhone/Android 真机 TTS 播报现场音量与延迟确认。
+## 待推进
+
+- [ ] 在真实安卓机安装 GitHub Actions 产出的 `app-debug.apk`，实测原生中文语音识别、流式首句开口延迟与音量下键盲操体验；
+- [ ] 在无谷歌语音服务的国产安卓机上评估可选直连云端流式 ASR 方案；
+- [ ] 待深度相机（RealSense D435i / 奥比中光等）到位后，接入 `POST /api/spatial/ingest` 并逐步将在线学习空间记忆模块正式接入主链路。

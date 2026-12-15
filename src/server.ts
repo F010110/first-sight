@@ -11,12 +11,14 @@ import {
   listLanIpv4Addresses,
 } from './auth.js';
 import { CameraHub, type CameraHubOptions } from './camera-hub.js';
+import { MemoryStubStore, type ObservationTriState } from './memory/memory-stub.js';
 import {
   listSessions,
   readSession,
   readSessionEvidence,
   SessionStore,
 } from './recording/session-store.js';
+import { SpatialHub } from './spatial/spatial-hub.js';
 import { SseHub } from './sse-hub.js';
 import { QrCache, TunnelManager } from './tunnel.js';
 import {
@@ -76,7 +78,7 @@ async function synthesizeNeuralMp3(text: string): Promise<Buffer> {
     const timer = setTimeout(() => {
       child.kill();
       rejectBuf(new Error('神经网络语音合成超时'));
-    }, 8_000);
+    }, 3_500);
     child.stdout.on('data', (d: Buffer) => chunks.push(d));
     child.stderr.on('data', (d: Buffer) => { errText += d.toString('utf8'); });
     child.once('error', (err) => {
@@ -99,14 +101,27 @@ async function synthesizeNeuralMp3(text: string): Promise<Buffer> {
   });
 }
 
+const ttsCache = new Map<string, { contentType: string; buffer: Buffer }>();
+
 async function synthesizeChineseAudio(text: string): Promise<{ contentType: string; buffer: Buffer }> {
+  const key = text.replace(/\s+/g, ' ').trim().slice(0, 400);
+  const hit = ttsCache.get(key);
+  if (hit) return hit;
+
+  let result: { contentType: string; buffer: Buffer };
   try {
-    const buffer = await synthesizeNeuralMp3(text);
-    return { contentType: 'audio/mpeg', buffer };
+    const buffer = await synthesizeNeuralMp3(key);
+    result = { contentType: 'audio/mpeg', buffer };
   } catch {
-    const buffer = await synthesizeChineseWav(text);
-    return { contentType: 'audio/wav', buffer };
+    const buffer = await synthesizeChineseWav(key);
+    result = { contentType: 'audio/wav', buffer };
   }
+  ttsCache.set(key, result);
+  if (ttsCache.size > 32) {
+    const oldest = ttsCache.keys().next().value;
+    if (oldest) ttsCache.delete(oldest);
+  }
+  return result;
 }
 
 async function synthesizeChineseWav(text: string): Promise<Buffer> {
@@ -207,6 +222,8 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
   const qrCache = new QrCache();
   const tunnelManager = new TunnelManager();
   const asrWorker = new LocalAsrWorker(dataRoot);
+  const spatialHub = new SpatialHub();
+  const memoryStore = new MemoryStubStore(dataRoot);
 
   const history: QaRecord[] = [];
   let askBusy = false;
@@ -285,6 +302,14 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
       mobileClients: sseHub.mobileCount(),
       askBusy,
       qwenConfigured: isQwenReady(),
+      spatial: spatialHub.status(),
+      memory: {
+        integratedIntoMainQa: false,
+        ...(() => {
+          const s = memoryStore.getSummary();
+          return { placeCount: s.placeCount, observationCount: s.observationCount };
+        })(),
+      },
       connection: {
         token,
         port: actualPort,
@@ -324,9 +349,18 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Demo-Token, If-None-Match');
+    res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Frame-Id, X-Bridge-Fingerprint');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'none'",
     );
 
     const replyJson = (status: number, body: unknown) => {
@@ -366,6 +400,108 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/state') {
         replyJson(200, await buildStatePayload());
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/bridge/frames') {
+        const nowMs = Date.now();
+        const peek = hub.peekForVision(nowMs);
+        const fingerprint = peek.frames.map((f) => `${f.direction}:${f.id}`).join('|') || 'empty';
+        const etag = `"${fingerprint}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'X-Bridge-Fingerprint': fingerprint });
+          res.end();
+          return;
+        }
+        const payload = JSON.stringify({
+          fingerprint,
+          capturedAtMs: nowMs,
+          frames: peek.frames,
+          missingDirections: peek.missingDirections,
+          cameras: hub.cameraStates(),
+          spatial: spatialHub.status(nowMs),
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          ETag: etag,
+          'X-Bridge-Fingerprint': fingerprint,
+        });
+        res.end(payload);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/spatial/status') {
+        replyJson(200, spatialHub.status());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/spatial/ingest') {
+        const body = await readJsonBody(req, 4_000_000);
+        const packet = spatialHub.ingest(body);
+        replyJson(200, { ok: true, packet, status: spatialHub.status() });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/memory/summary') {
+        replyJson(200, memoryStore.getSummary());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/memory/place') {
+        const body = await readJsonBody(req);
+        const label = typeof body.label === 'string' ? body.label : '';
+        const id = typeof body.id === 'string' ? body.id : undefined;
+        const room = typeof body.room === 'string' ? body.room : undefined;
+        const centerXyz =
+          Array.isArray(body.centerXyz) &&
+          body.centerXyz.length === 3 &&
+          body.centerXyz.every((n) => typeof n === 'number' && Number.isFinite(n))
+            ? (body.centerXyz as [number, number, number])
+            : undefined;
+        const place = await memoryStore.upsertPlace({
+          ...(id ? { id } : {}),
+          label,
+          ...(room ? { room } : {}),
+          ...(centerXyz ? { centerXyz } : {}),
+        });
+        replyJson(200, { ok: true, place });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/memory/observe') {
+        const body = await readJsonBody(req);
+        const entity = typeof body.entity === 'string' ? body.entity : '';
+        const placeId = typeof body.placeId === 'string' ? body.placeId : '';
+        const state = (typeof body.state === 'string' ? body.state : 'PRESENT') as ObservationTriState;
+        const visibilityScore = typeof body.visibilityScore === 'number' ? body.visibilityScore : undefined;
+        const note = typeof body.note === 'string' ? body.note : undefined;
+        const source =
+          body.source === 'vision' || body.source === 'voice_correction' ? body.source : 'manual';
+        const observation = await memoryStore.recordObservation({
+          entity,
+          placeId,
+          state,
+          ...(visibilityScore !== undefined ? { visibilityScore } : {}),
+          ...(note !== undefined ? { note } : {}),
+          source,
+        });
+        replyJson(200, { ok: true, observation });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/memory/query') {
+        const entity = (url.searchParams.get('entity') || '').trim();
+        if (!entity) {
+          replyJson(400, { error: '请提供 entity 参数' });
+          return;
+        }
+        replyJson(200, memoryStore.queryEntityBelief(entity));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/memory/clear') {
+        await memoryStore.clear();
+        replyJson(200, { ok: true });
         return;
       }
 
@@ -647,6 +783,7 @@ export async function createDemoServer(options: DemoServerOptions = {}) {
   });
 
   await sessionStore.init();
+  await memoryStore.init();
   await hub.start();
 
   const listenHost = options.host ?? '0.0.0.0';

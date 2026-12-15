@@ -1,61 +1,53 @@
-# First Sight · 三摄硬件视觉交互与手机语音助手（课内版）
+# First-Sight（同视）· 面向视障辅助的随身视觉助手
 
-面向视障/低视力场景的可穿戴三摄视觉助手，演示闭环清晰聚焦 **四步实时链路**：
+面向视障与低视力人士的可穿戴视觉交互系统。当前仓库聚焦 **手机优先低延迟交互 + 可下载安卓 App（APK）+ 电脑极简三摄图床桥接**，并为后续**深度相机（RGB-D / IMU）与在线学习空间记忆**预留标准接口。
 
-**硬件三摄采集 → 电脑本地计算 → 网页实时展示画面与输出 → 手机语音播报**
+> 注：历史早期科研归档与旧版实验代码已完整保存在本地备份分支 `archive/pre-android-cleanup-2026-12-15` 与 `archive/pre-course-cleanup-2026-11-23` 中；`main` 分支仅保留清晰、活跃的当前软件工程。
 
-> 注：原科研线复杂空间记忆系统、评测代码与文档已完整归档至 [docs/archive/](docs/archive/) 及 Git 备份分支 `archive/pre-course-cleanup-2026-11-23`。当前 `main` 分支仅保留精简可演示的课内项目结构。
-
-## 核心架构
-
-- **活跃架构契约**：[docs/active/](docs/active/README.md) · **快速演示手册**：[docs/course-demo-quickstart.md](docs/course-demo-quickstart.md) · **状态与待办**：[TODO.md](TODO.md)
+## 核心架构（手机优先 · 消除 10 秒语音延迟）
 
 ```text
-① 硬件三摄采集   ESP32-S3 (front / left / right) ─> three_camera_demo.py (4级IP重定位 + SHA256校验)
-        │
-        ▼
-② 电脑本地计算   Node.js 服务 (src/server.ts) ─> QwenVision (多视角描述/OCR/识物/问答) + WatchManager
-        │
-        ├─> ③ 网页画面与输出   电脑主控演示台 (web/index.html + desktop.js) · 支持“演示模式”全屏聚焦 + 回放页 (web/replay.html)
-        │
-        └─> ④ 手机语音播报     SSE 实时推送 ─> iPhone / Android 语音伴侣 (web/mobile.html + mobile.js)
+【安卓 App（android-app/，Capacitor 原生工程，可导出 APK）】
+  ├─ 语音输入：安卓原生 SpeechRecognition（实时上屏，不上传音频到电脑）
+  ├─ 语音播报：安卓原生 TextToSpeech 按句流式播报（<100ms 开口，彻底消除 10s 延迟）
+  ├─ 推理直连：手机直接 SSE 流式请求云端 Qwen API（纯聊天跳过拉图）
+  ├─ 盲操交互：纯白全屏轻触说话 / 播报中即时打断 / 实体音量下键触发 / 手机相机单机兜底
+  └─ 记忆预览：独立“空间记忆与在线学习（实验预览）”抽屉（暂不介入主问答）
+          │
+          │ 仅在需要三摄帽子画面时拉图（GET /api/bridge/frames，ETag 304 零冗余）
+          ▼
+【电脑端极简三摄桥接与演示台（src/ + web/ + cam/）】
+  ├─ 硬件采集：ESP32-S3 三摄广角（front / left / right）+ 4 级自动 IP 定位 + SHA256 校验
+  ├─ 桥接服务：GET /api/bridge/frames（零落盘 + CORS）+ 兼容原有 /api/ask & /replay.html
+  ├─ 深度预留：POST /api/spatial/ingest & GET /api/spatial/status（RGB-D / 6DoF / IMU 契约）
+  └─ 记忆桩件：/api/memory/*（三态观测与漂移检测基础实现，默认不介入主问答）
 ```
-
-## 快速启动（演示流程）
-
-1. **确认环境变量**（已配置在本机环境变量即可，勿覆盖自定义端点）：
-   ```powershell
-   Write-Output "API_KEY=$([bool]$env:QWEN_API_KEY) BASE_URL=$([bool]$env:QWEN_BASE_URL)"
-   ```
-2. **启动演示服务**：
-   ```powershell
-   # 同局域网直连（热点 / 便携路由器 / 可互访 Wi-Fi）
-   npm.cmd run demo
-
-   # 或启用 Cloudflare HTTPS 隧道（校园网设备隔离 / 手机网页麦克风推荐）
-   npm.cmd run demo:tunnel
-   ```
-3. **打开界面与演示模式**：
-   - 电脑展示台：`http://127.0.0.1:8890/`（只读历史回放：`http://127.0.0.1:8890/replay.html`）。
-   - 在顶部“设备与扫码配置”抽屉完成**手机扫码**与**三摄 IP 定位**后，点击右上角 **“演示模式”** 即可收起配置杂项，在投影画面上只保留 **四步状态栏 + 三摄实时画面 + 最新输出高亮区 + 互动控制**。
-   - 手机端用 iPhone Safari / Android Chrome 扫码进入后，点击顶部 **“点击开启手机语音播报”** 即可实时收听播报。
-
-详细现场排查（换教室自动定位三摄 IP、串口读 IP 兜底、本机摄像头测试推流）见 [course-demo-quickstart.md](docs/course-demo-quickstart.md)。
 
 ## 目录结构
 
 | 路径 | 职责 |
 |---|---|
-| `src/` | 模块化 TypeScript 后端（`auth`、`camera-hub`、`sse-hub`、`tunnel`、`server`、`vision/`、`recording/`、`tests/`） |
-| `web/` | 模块化前端：`shared.js` 公共组件、`index.html`/`desktop.js` 演示展示台、`mobile.html`/`mobile.js` 手机语音端、`replay.html`/`replay.js` 回放页 |
-| `cam/` | ESP32-S3 固件源码（`cam/src/`）、三摄采集与 4 级 IP 定位工具（`cam/host/`） |
-| `docs/active/` | 当前课内版系统架构与设计边界 |
-| `docs/archive/` | 历史科研文档、原 `active` 架构、原 `TODO` 与研究产物归档 |
-| `scripts/testing/` | TypeScript 自动化测试执行器与文档链接校验脚本 |
+| `android-app/` | **安卓 App 工程**（Capacitor + 原生 TTS/ASR/Camera/Haptics/音量键盲操），详见 [android-app/README.md](android-app/README.md) |
+| `.github/workflows/` | GitHub Actions 自动构建可下载 `First-Sight-Android-APK` |
+| `src/` | TypeScript 后端服务（`server`、`camera-hub`、`vision/`、`recording/`、`spatial/` 深度接口预留、`memory/` 记忆预览桩件、`tests/`） |
+| `web/` | 电脑主控演示台（`index.html`/`desktop.js`）、只读零费回放（`replay.html`）、网页端兜底（`mobile.html`/`mobile.js`） |
+| `cam/` | ESP32-S3 固件源码（`cam/src/`）、三摄采集与 4 级 IP 定位脚本（`cam/host/`） |
+| `docs/` | 活跃架构文档与操作手册（[docs/README.md](docs/README.md)） |
+| `scripts/` | 自动化测试执行器、文档链接检查脚本与可选本地 ASR 脚本 |
 
-## 免费测试与构建校验
+## 快速开始
 
-Node.js ≥ 22.13；Python 使用 `cam/.venv/Scripts/python.exe`。以下全部校验均零模型费用：
+### 1. 启动电脑端三摄桥接与展示台
+```powershell
+npm.cmd run demo
+```
+电脑展示台：`http://127.0.0.1:8890/`；手机 App 填电脑热点/局域网地址（如 `http://192.168.137.1:8890`）与配对码（默认 `hjl`）即可直接拉取三摄画面。
+
+### 2. 获取安卓可安装 APK
+- **自动构建（推荐）**：推送至 GitHub `main` 后，在仓库 **Actions → Build First-Sight Android APK** 下载 `First-Sight-Android-APK`（内含 `app-debug.apk`）。
+- **本地构建**：参见 [android-app/README.md](android-app/README.md)。
+
+## 免费自动化校验（零模型费用）
 
 ```powershell
 npm.cmd run typecheck

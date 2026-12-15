@@ -172,15 +172,36 @@ function parseVoiceCommand(rawText) {
     const clean = String(text || '').trim();
     if (!clean) return;
     stopSpeaking();
+    let settled = false;
+    const fallbackOnce = () => {
+      if (settled) return;
+      settled = true;
+      try { ttsAudio.pause(); } catch {}
+      fallbackBrowserSpeech(clean);
+    };
+    // Guard against multi-second PC edge-tts/tunnel stall: fall back to instant local speech after 1.8s
+    const stallTimer = setTimeout(fallbackOnce, 1800);
+    ttsAudio.onplaying = () => {
+      settled = true;
+      clearTimeout(stallTimer);
+    };
+    ttsAudio.onerror = () => {
+      clearTimeout(stallTimer);
+      fallbackOnce();
+    };
     try {
       const url = authedUrl(`/api/tts?text=${encodeURIComponent(clean.slice(0, 400))}&ts=${Date.now()}`);
       ttsAudio.src = url;
       const playPromise = ttsAudio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => fallbackBrowserSpeech(clean));
+        playPromise.catch(() => {
+          clearTimeout(stallTimer);
+          fallbackOnce();
+        });
       }
     } catch {
-      fallbackBrowserSpeech(clean);
+      clearTimeout(stallTimer);
+      fallbackOnce();
     }
   }
 
