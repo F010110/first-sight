@@ -1,6 +1,10 @@
 # Local runtime environments and dependencies
 .venv/
 node_modules/
+android-app/node_modules/
+android-app/android/.gradle/
+android-app/android/app/build/
+android-app/android/local.properties
 .npm-cache/
 reference-code/
 
@@ -9,8 +13,11 @@ dist/
 __pycache__/
 *.py[cod]
 
-# Local datasets, screenshots, and experiments
+# Local datasets, screenshots, legacy research, and local presentations
 /datasets/
+/research/
 run/
 frames/
 observations/
+First-Sight*.pptx
+First-Sight*.pdf
