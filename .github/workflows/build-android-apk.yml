@@ -28,12 +28,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept preinstalled Android SDK licenses
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Install Android app dependencies
         working-directory: android-app
-        run: npm install
+        run: npm ci
 
       - name: Sync Capacitor Android project
         working-directory: android-app
@@ -43,9 +45,9 @@ jobs:
         working-directory: android-app/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Rename and Upload First-Sight APK
+      - name: Upload First-Sight APK
         uses: actions/upload-artifact@v4
         with:
           name: First-Sight-Android-APK
