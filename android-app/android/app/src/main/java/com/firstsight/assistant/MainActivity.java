@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(FirstSightAudioPlugin.class);
         super.onCreate(savedInstanceState);
         // Keep screen awake for eyes-free blind interaction
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

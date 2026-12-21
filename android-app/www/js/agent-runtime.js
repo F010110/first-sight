@@ -46,9 +46,9 @@ async function callChatStreamOnce({
   const bodyObj = {
     model: model || 'qwen3.8-flash',
     stream: true,
-    enable_thinking: false,
+    enable_thinking: true,
     temperature: 0.2,
-    max_tokens: 420,
+    max_tokens: 1500,
     messages,
   };
   if (Array.isArray(tools) && tools.length > 0) {

@@ -17,7 +17,7 @@
     class="blind-surface state-idle"
     role="button"
     tabindex="0"
-    aria-label="点击屏幕任意位置开始说话或打断播报，双击慢速重读，长按环视周围"
+    aria-label="点击屏幕任意位置开始说话，再次点击结束说话或打断播报"
   >
     <div class="ring-stage" aria-hidden="true">
       <div class="ring-aura"></div>
@@ -65,6 +65,14 @@
           <select id="cfg-asr-mode">
             <option value="cloud">qwen3-asr-flash 专用云端模型（推荐：抗高语速/口音/免谷歌）</option>
             <option value="device">安卓系统本机语音识别（无 API 时兜底）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-asr-end-mode">录音结束方式</label>
+          <select id="cfg-asr-end-mode">
+            <option value="hybrid">再点结束 + 说完静音 2.8 秒自动结束（推荐）</option>
+            <option value="manual">纯手动开关（点一下开始，再点一下才结束，绝不自动停）</option>
           </select>
         </div>
 

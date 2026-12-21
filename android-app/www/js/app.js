@@ -53,6 +53,7 @@ import {
 const CONFIG_KEY = 'first_sight_app_config_v1';
 const DEFAULT_CONFIG = {
   asrMode: 'cloud', // 'cloud' (qwen3-asr-flash) | 'device'
+  asrEndMode: 'hybrid', // 'hybrid' (tap or 2.8s silence after speech) | 'manual' (tap only)
   ttsMode: 'neural', // 'neural' (qwen3-tts-flash) | 'native'
   ttsVoice: 'Cherry', // Cherry / Serena / Chelsie / Ethan
   textMode: 'transcript', // 'transcript' | 'minimal' | 'none'
@@ -87,6 +88,8 @@ const bridgeMonitor = new BridgeHealthMonitor({
 let config = { ...DEFAULT_CONFIG };
 let userProfile = normalizeProfile(DEFAULT_PROFILE);
 let busy = false;
+let startingRecording = false;
+let thinkingStartedAtMs = 0;
 let uiState = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'disconnected' | 'alert'
 let currentAbort = null;
 let thinkingTickTimer = null;
@@ -288,6 +291,7 @@ function syncSpeakerConfig() {
 
 function syncSettingsForm() {
   $('cfg-asr-mode').value = config.asrMode || 'cloud';
+  $('cfg-asr-end-mode').value = config.asrEndMode || 'hybrid';
   $('cfg-tts-mode').value = config.ttsMode || 'neural';
   $('cfg-tts-voice').value = config.ttsVoice || 'Cherry';
   $('cfg-text-mode').value = config.textMode || 'transcript';
@@ -760,6 +764,7 @@ async function executeUserUtterance(rawText) {
   }
   currentAbort = new AbortController();
   busy = true;
+  thinkingStartedAtMs = Date.now();
   await speaker.stop();
 
   setSurface('thinking', '思考中', text, '');
@@ -857,20 +862,10 @@ async function executeUserUtterance(rawText) {
 }
 
 async function handleVoiceTrigger() {
-  // Barge-in during TTS playback
-  if (speaker.speaking) {
-    const spokenElapsed = Date.now() - speechStartedAtMs;
-    await speaker.stop();
-    if (speechStartedAtMs > 0 && spokenElapsed > 250 && spokenElapsed < 2800) {
-      userProfile = recordEarlyBargeInSignal(userProfile, sessionStore.getLastSkillUsed());
-      void persistProfile();
-    }
-  }
+  if (startingRecording) return;
 
-  // Tap while recording -> finish & send immediately!
+  // Tap while recording -> immediately finish and send to ASR!
   if (cloudRecorder.active) {
-    playListenEndCue();
-    void hapticDoubleShort();
     await cloudRecorder.stopAndEmit();
     return;
   }
@@ -882,57 +877,94 @@ async function handleVoiceTrigger() {
     return;
   }
 
-  // Start recording: short rising chime + 1 short vibration
-  await hapticTap('LIGHT');
-  playListenStartCue();
-  setLiveAmplitude(0);
-  setSurface('listening', '聆听中', null, '');
+  // Tap while thinking -> ignore brief accidental bounce (<800ms), allow intentional cancel after 800ms
+  if (busy && !speaker.speaking) {
+    if (Date.now() - thinkingStartedAtMs < 800) return;
+    if (currentAbort) {
+      try { currentAbort.abort(); } catch {}
+    }
+    stopThinkingCue();
+    busy = false;
+    setSurface('idle', getEffectiveIdleState() === 'disconnected' ? '未连电脑' : '轻触说话', null, '已取消当前思考，轻触屏幕重新说话');
+    return;
+  }
+
+  // Barge-in during TTS playback -> immediately stop speaking and start listening!
+  if (speaker.speaking) {
+    const spokenElapsed = Date.now() - speechStartedAtMs;
+    await speaker.stop();
+    if (speechStartedAtMs > 0 && spokenElapsed > 250 && spokenElapsed < 2800) {
+      userProfile = recordEarlyBargeInSignal(userProfile, sessionStore.getLastSkillUsed());
+      void persistProfile();
+    }
+  }
 
   const useCloudAsr = config.asrMode !== 'device' && Boolean(config.vlmApiKey && config.vlmBaseUrl);
   if (useCloudAsr) {
-    await cloudRecorder.start({
-      onAmplitude: (amp) => {
-        setLiveAmplitude(amp);
-      },
-      onComplete: async (wavBytes) => {
-        setLiveAmplitude(0);
-        playListenEndCue();
-        void hapticDoubleShort();
-        setSurface('thinking', '识别中', null, '');
-        startThinkingCue();
-        try {
-          const text = await transcribeWithQwenAsr({
-            vlmBaseUrl: config.vlmBaseUrl,
-            apiKey: config.vlmApiKey,
-            wavBytes,
-            asrModel: 'qwen3-asr-flash',
-          });
-          stopThinkingCue();
-          if (!text) {
-            setSurface('idle', '轻触说话', null, '没听清刚才的话，轻触屏幕再说一遍');
-            void speaker.speakNow('没听清刚才的话，请再说一遍');
-            return;
+    startingRecording = true;
+    try {
+      const ok = await cloudRecorder.start({
+        endMode: config.asrEndMode || 'hybrid',
+        onAmplitude: (amp) => {
+          setLiveAmplitude(amp);
+        },
+        onComplete: async (audio) => {
+          setLiveAmplitude(0);
+          playListenEndCue();
+          void hapticDoubleShort();
+          setSurface('thinking', '识别中', null, '');
+          startThinkingCue();
+          try {
+            const text = await transcribeWithQwenAsr({
+              vlmBaseUrl: config.vlmBaseUrl,
+              apiKey: config.vlmApiKey,
+              wavBase64: audio?.wavBase64 || null,
+              wavBytes: audio?.wavBytes || null,
+              asrModel: 'qwen3-asr-flash',
+            });
+            stopThinkingCue();
+            if (!text) {
+              setSurface('idle', '轻触说话', null, '没听清刚才的话，轻触屏幕再说一遍');
+              void speaker.speakNow('没听清刚才的话，请再说一遍');
+              return;
+            }
+            await executeUserUtterance(text);
+          } catch (err) {
+            stopThinkingCue();
+            playErrorCue();
+            const msg = err?.message || '语音识别失败，请稍后重试';
+            setSurface('alert', '识别异常', null, msg);
+            void speaker.speakNow('语音识别暂时失败，请再试一次');
           }
-          await executeUserUtterance(text);
-        } catch (err) {
-          stopThinkingCue();
+        },
+        onError: (msg) => {
+          setLiveAmplitude(0);
           playErrorCue();
-          const msg = err?.message || '语音识别失败，请稍后重试';
-          setSurface('alert', '识别异常', null, msg);
-          void speaker.speakNow('语音识别暂时失败，请再试一次');
-        }
-      },
-      onError: (msg) => {
+          setSurface('idle', getEffectiveIdleState() === 'disconnected' ? '未连电脑' : '轻触说话', null, msg);
+          void speaker.speakNow(msg);
+        },
+      });
+      if (ok) {
+        // Confirm recording actually started BEFORE showing listening UI + chime
+        await hapticTap('LIGHT');
+        playListenStartCue();
         setLiveAmplitude(0);
-        playErrorCue();
-        setSurface('idle', '轻触说话', null, msg);
-        void speaker.speakNow(msg);
-      },
-    });
+        const endHint = (config.asrEndMode === 'manual')
+          ? '说完后轻触屏幕结束'
+          : '请说话，说完轻触屏幕或停顿即可结束';
+        setSurface('listening', '聆听中', null, endHint);
+      }
+    } finally {
+      startingRecording = false;
+    }
     return;
   }
 
   // Fallback: Android system SpeechRecognition
+  await hapticTap('LIGHT');
+  playListenStartCue();
+  setLiveAmplitude(0);
+  setSurface('listening', '聆听中', null, '请说话，说完轻触屏幕结束');
   await deviceSpeechIn.start({
     onPartial: (txt) => {
       setLiveAmplitude(0.45);
@@ -947,64 +979,34 @@ async function handleVoiceTrigger() {
     onError: (msg) => {
       setLiveAmplitude(0);
       playErrorCue();
-      setSurface('idle', '轻触说话', null, msg);
+      setSurface('idle', getEffectiveIdleState() === 'disconnected' ? '未连电脑' : '轻触说话', null, msg);
     },
   });
 }
 
 function bindBlindGestures(surfaceEl) {
-  let pressTimer = null;
-  let longPressFired = false;
-  let singleTapTimer = null;
-  let lastTapAt = 0;
-
-  const cancelPress = () => {
-    if (pressTimer) {
-      clearTimeout(pressTimer);
-      pressTimer = null;
-    }
-  };
+  let downX = 0;
+  let downY = 0;
+  let tracking = false;
 
   surfaceEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    longPressFired = false;
-    cancelPress();
-    pressTimer = setTimeout(() => {
-      longPressFired = true;
-      if (singleTapTimer) {
-        clearTimeout(singleTapTimer);
-        singleTapTimer = null;
-      }
-      playQuickScanCue();
-      void executeUserUtterance('帮我环视一下周围有什么');
-    }, 650);
+    downX = e.clientX;
+    downY = e.clientY;
+    tracking = true;
   });
 
-  surfaceEl.addEventListener('pointerup', () => {
-    cancelPress();
-    if (longPressFired) {
-      longPressFired = false;
-      return;
-    }
-    const now = Date.now();
-    if (now - lastTapAt < 300) {
-      lastTapAt = 0;
-      if (singleTapTimer) {
-        clearTimeout(singleTapTimer);
-        singleTapTimer = null;
-      }
-      void triggerRepeatLast(false);
-    } else {
-      lastTapAt = now;
-      singleTapTimer = setTimeout(() => {
-        singleTapTimer = null;
-        void handleVoiceTrigger();
-      }, 240);
-    }
+  surfaceEl.addEventListener('pointerup', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
+    if (dist > 30) return; // ignore swipe/drag
+    void handleVoiceTrigger();
   });
 
-  surfaceEl.addEventListener('pointercancel', cancelPress);
-  surfaceEl.addEventListener('pointerleave', cancelPress);
+  surfaceEl.addEventListener('pointercancel', () => {
+    tracking = false;
+  });
 }
 
 function bindGuardedButton(btnEl, onOpen) {
@@ -1109,6 +1111,7 @@ async function init() {
     e.preventDefault();
     config = {
       asrMode: $('cfg-asr-mode').value || 'cloud',
+      asrEndMode: $('cfg-asr-end-mode').value || 'hybrid',
       ttsMode: $('cfg-tts-mode').value || 'neural',
       ttsVoice: $('cfg-tts-voice').value || 'Cherry',
       textMode: $('cfg-text-mode').value || 'transcript',

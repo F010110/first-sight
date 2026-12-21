@@ -107,14 +107,15 @@ export async function transcribeWithQwenAsr({
   vlmBaseUrl,
   apiKey,
   wavBytes,
+  wavBase64,
   asrModel = 'qwen3-asr-flash',
   fetchImpl = fetch,
 }) {
   const base = String(vlmBaseUrl || '').trim().replace(/\/+$/, '');
   if (!base || !apiKey) throw new Error('请先在设置中填写 API Key');
-  if (!wavBytes || wavBytes.length <= 44) throw new Error('未采集到有效声音');
+  const b64 = wavBase64 ? String(wavBase64).trim() : (wavBytes && wavBytes.length > 44 ? uint8ToBase64(wavBytes) : '');
+  if (!b64) throw new Error('未采集到有效声音');
 
-  const b64 = uint8ToBase64(wavBytes);
   const res = await fetchImpl(`${base}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -137,7 +138,7 @@ export async function transcribeWithQwenAsr({
       stream: false,
       asr_options: { enable_itn: true },
     }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(20_000),
   });
 
   if (!res.ok) {
@@ -148,24 +149,44 @@ export async function transcribeWithQwenAsr({
   return String(data?.choices?.[0]?.message?.content || '').trim();
 }
 
+function getNativeAudioPlugin() {
+  return window?.Capacitor?.Plugins?.FirstSightAudio || null;
+}
+
 /**
- * Web Audio WAV Recorder with real-time RMS amplitude callback + smart Auto-VAD silence stop.
- * Designed for fast / rapid-fire speech: waits for speech onset, stops after 1.35s quiet tail,
- * or stops immediately when user taps again.
+ * Dual-Backend 16kHz WAV Recorder for First-Sight:
+ * - On Android: uses native `FirstSightAudio` AudioRecord plugin (100% reliable across all Android ROMs,
+ *   zero WebView getUserMedia permission quirks, clean 16kHz PCM + real-time RMS amplitude events).
+ * - On desktop browsers: falls back to Web Audio API `getUserMedia`.
+ *
+ * Recording lifecycle:
+ * - Tap once to start -> stays reliably in recording state (no premature cutoffs!).
+ * - Tap again anytime -> finishes immediately and sends to `qwen3-asr-flash`.
+ * - In `hybrid` mode (default): also auto-finishes after 2.8s of quiet following >= 350ms real speech
+ *   (ignoring the first 250ms so tap/chime noise never falsely triggers early stop).
+ * - In `manual` mode: stays recording up to 60s until the user taps again.
  */
 export class CloudWavSpeechRecorder {
   constructor({
-    speechRmsThreshold = 0.018,
-    silenceAfterSpeechMs = 1350,
-    maxRecordMs = 16_000,
-    noSpeechTimeoutMs = 6000,
+    speechRmsThreshold = 0.014,
+    minSpeechMs = 350,
+    ignoreInitialMs = 260,
+    silenceAfterSpeechMs = 2800,
+    maxRecordMs = 60_000,
+    noSpeechTimeoutMs = 25_000,
+    endMode = 'hybrid', // 'hybrid' | 'manual'
   } = {}) {
     this.speechRmsThreshold = speechRmsThreshold;
+    this.minSpeechMs = minSpeechMs;
+    this.ignoreInitialMs = ignoreInitialMs;
     this.silenceAfterSpeechMs = silenceAfterSpeechMs;
     this.maxRecordMs = maxRecordMs;
     this.noSpeechTimeoutMs = noSpeechTimeoutMs;
+    this.endMode = endMode;
 
     this.active = false;
+    this.usingNative = false;
+    this.nativeListener = null;
     this.stream = null;
     this.ctx = null;
     this.source = null;
@@ -173,29 +194,90 @@ export class CloudWavSpeechRecorder {
     this.chunks = [];
     this.sampleRate = 48000;
     this.startedAt = 0;
+    this.speechAccumMs = 0;
     this.hasHeardSpeech = false;
     this.lastSpeechAt = 0;
+    this.lastFrameAt = 0;
     this._onComplete = null;
     this._onError = null;
     this._onAmplitude = null;
     this._finishing = false;
   }
 
-  async start({ onAmplitude, onComplete, onError }) {
-    if (this.active) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      onError?.('当前环境不支持麦克风录音，请在设置中改用安卓本机语音识别');
+  _processLevelSample(rms, normLevel) {
+    if (!this.active || this._finishing) return;
+    this._onAmplitude?.(normLevel);
+
+    const now = Date.now();
+    const dt = Math.min(200, Math.max(20, now - (this.lastFrameAt || now)));
+    this.lastFrameAt = now;
+    const elapsed = now - this.startedAt;
+
+    // Ignore initial tap / rising chime bleed when detecting real user speech
+    if (elapsed >= this.ignoreInitialMs && rms >= this.speechRmsThreshold) {
+      this.speechAccumMs += dt;
+      this.lastSpeechAt = now;
+      if (this.speechAccumMs >= this.minSpeechMs) {
+        this.hasHeardSpeech = true;
+      }
+    }
+
+    if (elapsed >= this.maxRecordMs) {
+      void this.stopAndEmit();
       return;
     }
+
+    if (this.endMode === 'hybrid') {
+      if (this.hasHeardSpeech && now - this.lastSpeechAt >= this.silenceAfterSpeechMs) {
+        void this.stopAndEmit();
+      } else if (!this.hasHeardSpeech && elapsed >= this.noSpeechTimeoutMs) {
+        void this.cancel('长时间未检测到说话声音，轻触屏幕重新开始');
+      }
+    }
+  }
+
+  async start({ endMode, onAmplitude, onComplete, onError } = {}) {
+    if (this.active) return true;
+    if (endMode) this.endMode = endMode;
 
     this._onAmplitude = onAmplitude || null;
     this._onComplete = onComplete || null;
     this._onError = onError || null;
     this._finishing = false;
     this.chunks = [];
+    this.speechAccumMs = 0;
     this.hasHeardSpeech = false;
     this.startedAt = Date.now();
     this.lastSpeechAt = this.startedAt;
+    this.lastFrameAt = this.startedAt;
+
+    const nativeAudio = getNativeAudioPlugin();
+    if (nativeAudio) {
+      try {
+        this.nativeListener = await nativeAudio.addListener('amplitude', (evt) => {
+          const rms = Number(evt?.rms) || 0;
+          const level = Number(evt?.level) || Math.min(1, rms * 6.5);
+          this._processLevelSample(rms, level);
+        });
+        await nativeAudio.startRecording();
+        this.usingNative = true;
+        this.active = true;
+        this.startedAt = Date.now();
+        this.lastSpeechAt = this.startedAt;
+        this.lastFrameAt = this.startedAt;
+        return true;
+      } catch (err) {
+        await this._cleanup();
+        this._onError?.(`无法开启麦克风：${err?.message || '请授予录音权限'}`);
+        return false;
+      }
+    }
+
+    // Desktop browser fallback via Web Audio API
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this._onError?.('当前环境不支持麦克风录音，请在设置中改用安卓本机语音识别');
+      return false;
+    }
 
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
@@ -212,7 +294,6 @@ export class CloudWavSpeechRecorder {
       this.sampleRate = this.ctx.sampleRate || 48000;
 
       this.source = this.ctx.createMediaStreamSource(this.stream);
-      // ScriptProcessorNode works reliably across all Android WebViews without external AudioWorklet files
       this.processor = this.ctx.createScriptProcessor(2048, 1, 1);
 
       this.processor.onaudioprocess = (ev) => {
@@ -220,71 +301,89 @@ export class CloudWavSpeechRecorder {
         const input = ev.inputBuffer.getChannelData(0);
         this.chunks.push(new Float32Array(input));
 
-        // Compute RMS amplitude (0..1)
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const rms = Math.sqrt(sumSq / input.length);
         const normLevel = Math.min(1, rms * 6.5);
-        this._onAmplitude?.(normLevel);
-
-        const now = Date.now();
-        if (rms >= this.speechRmsThreshold) {
-          this.hasHeardSpeech = true;
-          this.lastSpeechAt = now;
-        }
-
-        const elapsed = now - this.startedAt;
-        if (elapsed >= this.maxRecordMs) {
-          void this.stopAndEmit();
-        } else if (this.hasHeardSpeech && now - this.lastSpeechAt >= this.silenceAfterSpeechMs) {
-          void this.stopAndEmit();
-        } else if (!this.hasHeardSpeech && elapsed >= this.noSpeechTimeoutMs) {
-          void this.cancel('未检测到说话声音，轻触屏幕重试');
-        }
+        this._processLevelSample(rms, normLevel);
       };
 
-      // Connect through muted gain so no speaker echo occurs
       const silentGain = this.ctx.createGain();
       silentGain.gain.value = 0;
       this.source.connect(this.processor);
       this.processor.connect(silentGain);
       silentGain.connect(this.ctx.destination);
 
+      this.usingNative = false;
       this.active = true;
+      this.startedAt = Date.now();
+      this.lastSpeechAt = this.startedAt;
+      this.lastFrameAt = this.startedAt;
+      return true;
     } catch (err) {
       await this._cleanup();
       this._onError?.(`无法开启麦克风：${err?.message || '请授予录音权限'}`);
+      return false;
     }
   }
 
   async stopAndEmit() {
     if (!this.active || this._finishing) return;
     this._finishing = true;
-    const chunks = this.chunks;
-    const sr = this.sampleRate;
-    const heard = this.hasHeardSpeech;
     const cb = this._onComplete;
     const errCb = this._onError;
+
+    if (this.usingNative) {
+      const nativeAudio = getNativeAudioPlugin();
+      let res = null;
+      try {
+        res = await nativeAudio?.stopRecording();
+      } catch (err) {
+        await this._cleanup();
+        errCb?.(`结束录音失败：${err?.message || '请重试'}`);
+        return;
+      }
+      await this._cleanup();
+
+      const wavBase64 = String(res?.wavBase64 || '').trim();
+      const durationMs = Number(res?.durationMs) || 0;
+      if (!wavBase64 || durationMs < 200) {
+        errCb?.('说话时间太短，轻触屏幕再说一次');
+        return;
+      }
+      cb?.({ wavBase64, wavBytes: null, durationMs });
+      return;
+    }
+
+    const chunks = this.chunks;
+    const sr = this.sampleRate;
+    const durationMs = Date.now() - this.startedAt;
     await this._cleanup();
 
-    if (!chunks.length || (!heard && chunks.length < 4)) {
-      errCb?.('没有听到清晰声音，请靠近一点再说');
+    if (!chunks.length || durationMs < 200) {
+      errCb?.('说话时间太短，轻触屏幕再说一次');
       return;
     }
     const wavBytes = encodePcmChunksToWav16k(chunks, sr, 16000);
-    cb?.(wavBytes);
+    cb?.({ wavBytes, wavBase64: null, durationMs });
   }
 
   async cancel(reasonMsg = '') {
-    if (!this.active && !this.stream) return;
+    if (!this.active && !this.stream && !this.usingNative) return;
     const errCb = this._onError;
+    if (this.usingNative) {
+      try { await getNativeAudioPlugin()?.cancelRecording(); } catch {}
+    }
     await this._cleanup();
     if (reasonMsg) errCb?.(reasonMsg);
   }
 
   async _cleanup() {
     this.active = false;
+    this.usingNative = false;
     this._onAmplitude?.(0);
+    try { await this.nativeListener?.remove?.(); } catch {}
+    this.nativeListener = null;
     try { this.processor?.disconnect(); } catch {}
     try { this.source?.disconnect(); } catch {}
     try { this.stream?.getTracks?.().forEach((t) => t.stop()); } catch {}
