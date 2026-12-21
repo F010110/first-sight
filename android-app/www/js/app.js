@@ -544,7 +544,7 @@ async function triggerRepeatLast(forceSlow = false) {
   await speaker.speakNow(last, rate);
 }
 
-async function executeVlmSkill(skillName, args = {}) {
+async function executeVlmSkill(skillName, args = {}, ctx = {}) {
   switch (skillName) {
     case 'capture_panoramic_view': {
       const snap = await acquireFramesGracefully({ forcePhoneCamera: false });
@@ -570,7 +570,7 @@ async function executeVlmSkill(skillName, args = {}) {
           focus_hint: args.focus_hint || '',
         },
         imageAttachment: {
-          note: `【技能：全景环视】已附上视角：${snap.frames.map((f) => f.direction).join('、')}；缺失视角：${snap.missingDirections.join('、') || '无'}。请用简洁口语按方位交代关键布局，绝不编造缺失方向。`,
+          note: `【技能：全景环视】已附上视角：${snap.frames.map((f) => f.direction).join('、')}；缺失视角：${snap.missingDirections.join('、') || '无'}。请用自然八方位（正前方、左前方、右前方、左侧、右侧、左后方、右后方，严禁“几点钟”）简洁描述关键布局，绝不编造缺失方向。`,
           frames: snap.frames,
         },
       };
@@ -666,9 +666,41 @@ async function executeVlmSkill(skillName, args = {}) {
 
     case 'save_memory_or_preference': {
       const kind = args.kind || 'personal_note';
+      const isVisualPin = kind === 'pin_scene' || kind === 'pin_object' || Boolean(args.pin_current_frame);
+
+      // Enforce mandatory real-time scene recognition BEFORE persisting any explicit scene/object memory!
+      if (isVisualPin) {
+        const turnFrames = Array.isArray(ctx?.capturedLiveFrames) ? ctx.capturedLiveFrames : [];
+        const hasSceneTag = Boolean(String(args.scene_tag || '').trim());
+        if (turnFrames.length === 0 || !hasSceneTag) {
+          const snap = turnFrames.length > 0
+            ? { available: true, frames: turnFrames }
+            : await acquireFramesGracefully({ forcePhoneCamera: false });
+          if (snap.available && snap.frames.length > 0) {
+            fsLog('MEMORY', { action: 'require_scene_recognition', kind, hasSceneTag, frames: snap.frames.length });
+            return {
+              liveFrames: turnFrames.length > 0 ? [] : snap.frames,
+              imageAttachment: {
+                note: '【记忆写入前必做：场景识别】请先观察这组实时画面，确定用户当前所处的具体场景名称（scene_tag，如“宿舍书桌旁”“客厅沙发区”）和环境特征（scene_description），然后立即再次调用 save_memory_or_preference 填入 scene_tag、scene_description、entity_name 与 summary 完成写入。',
+                frames: snap.frames,
+              },
+              toolOutput: {
+                ok: false,
+                needs_scene_recognition: true,
+                message: '已获取当前实时画面，请先识别当前所处场景后再调用 save_memory_or_preference 落盘保存（必须填写 scene_tag 和 scene_description）。',
+              },
+            };
+          }
+        }
+      }
+
       const changes = [];
       if (args.direction_style === 'clock' || args.direction_style === 'relative') {
-        userProfile = normalizeProfile({ ...userProfile, directionStyle: args.direction_style });
+        userProfile = normalizeProfile({
+          ...userProfile,
+          directionStyle: args.direction_style,
+          directionStyleExplicit: true,
+        });
         changes.push(`方位习惯=${args.direction_style}`);
       }
       if (['concise', 'balanced', 'detailed'].includes(args.verbosity)) {
@@ -699,22 +731,36 @@ async function executeVlmSkill(skillName, args = {}) {
       if (changes.length > 0) await persistProfile();
 
       let pinnedPhoto = false;
-      if (kind === 'pin_scene' || kind === 'pin_object' || args.pin_current_frame) {
-        let frames = sessionStore.getLatestLiveSnapshot()?.frames || [];
-        if (!frames.length) {
-          const snap = await acquireFramesGracefully({ forcePhoneCamera: false });
-          frames = snap.frames;
-        }
+      let savedSceneTag = '';
+      if (isVisualPin) {
+        const frames = (Array.isArray(ctx?.capturedLiveFrames) && ctx.capturedLiveFrames.length > 0)
+          ? ctx.capturedLiveFrames
+          : (sessionStore.getLatestLiveSnapshot()?.frames || []);
+        savedSceneTag = String(args.scene_tag || '').trim() || '未连相机场景';
+        const sceneDesc = String(args.scene_description || '').trim();
+        const detailSummary = [
+          args.summary || args.entity_name || savedSceneTag,
+          sceneDesc ? `（当前场景特征：${sceneDesc}）` : '',
+        ].filter(Boolean).join('');
         await episodicMemory.pinMemory({
-          sceneTag: args.scene_tag || '',
+          sceneTag: savedSceneTag,
           entityName: args.entity_name || '',
-          description: args.summary || args.scene_tag || args.entity_name || '用户钉选记忆',
+          description: detailSummary,
           frames,
         });
         pinnedPhoto = frames.length > 0;
-        changes.push(`情景钉选=${args.scene_tag || args.entity_name || '已保存'}`);
+        changes.push(`场景[${savedSceneTag}]记忆=${args.entity_name || args.summary || '已保存'}`);
+        fsLog('MEMORY', { action: 'explicit_saved', sceneTag: savedSceneTag, entity: args.entity_name || '', pinnedPhoto });
       }
-      return { toolOutput: { ok: true, persisted: true, pinned_photo: pinnedPhoto, saved_changes: changes } };
+      return {
+        toolOutput: {
+          ok: true,
+          persisted: true,
+          scene_tag: savedSceneTag || undefined,
+          pinned_photo: pinnedPhoto,
+          saved_changes: changes,
+        },
+      };
     }
 
     case 'control_playback': {
@@ -827,15 +873,8 @@ async function executeUserUtterance(rawText) {
 
     stopThinkingCue();
 
-    if (result.capturedLiveFrames.length > 0 && result.answer) {
-      void episodicMemory.recordEpisode({
-        question: text,
-        summary: result.answer,
-        frames: result.capturedLiveFrames,
-        source: result.skillsUsed[0] || 'agent',
-      });
-    }
-
+    // Explicit-only visual memory policy: do NOT auto-record casual visual turns into episodicMemory.
+    // Episodic visual memories are written strictly when the user explicitly requests saving (via save_memory_or_preference + scene recognition).
     void triggerBackgroundCompaction(8);
 
     if (!result.directHandled) {

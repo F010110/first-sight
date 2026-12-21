@@ -18,13 +18,13 @@ export const VISION_PRESETS = {
   blind_minimal: {
     id: 'blind_minimal',
     label: '全盲无眼',
-    description: '极简光环 · 钟表方位 · 极简快报 · 强震动与防误触锁',
+    description: '极简光环 · 自然八方位 · 极简快报 · 强震动与防误触锁',
     patch: {
       preset: 'blind_minimal',
       theme: 'dark_hc',
       textScale: 'large',
       verbosity: 'concise',
-      directionStyle: 'clock',
+      directionStyle: 'relative',
       safetyPriority: true,
       hapticStrength: 'strong',
     },
@@ -83,7 +83,8 @@ export const DEFAULT_PROFILE = {
   textScale: 'large',
   userName: '',
   verbosity: 'balanced',
-  directionStyle: 'clock',
+  directionStyle: 'relative',
+  directionStyleExplicit: false,
   safetyPriority: true,
   hapticStrength: 'normal',
   personalNotes: [],
@@ -97,8 +98,8 @@ export const VERBOSITY_LABELS = {
 };
 
 export const DIRECTION_STYLE_LABELS = {
+  relative: '自然八方位',
   clock: '钟表方位',
-  relative: '左右前方位',
 };
 
 const SKILL_NAME_MAP = {
@@ -123,7 +124,10 @@ export function normalizeProfile(raw) {
   if (!['dark_hc', 'light_hc'].includes(base.theme)) base.theme = 'dark_hc';
   if (!['normal', 'large', 'xlarge'].includes(base.textScale)) base.textScale = 'large';
   if (!VERBOSITY_LABELS[base.verbosity]) base.verbosity = 'balanced';
-  if (!DIRECTION_STYLE_LABELS[base.directionStyle]) base.directionStyle = 'clock';
+  base.directionStyleExplicit = Boolean(base.directionStyleExplicit);
+  if (!DIRECTION_STYLE_LABELS[base.directionStyle] || (!base.directionStyleExplicit && base.directionStyle === 'clock')) {
+    base.directionStyle = 'relative';
+  }
   if (!['strong', 'normal', 'off'].includes(base.hapticStrength)) base.hapticStrength = 'normal';
   base.userName = String(base.userName || '').trim().slice(0, 16);
   base.safetyPriority = Boolean(base.safetyPriority);
@@ -461,10 +465,10 @@ export function buildPersonalizedSystemPrompt(basePrompt, rawProfile, activeSkil
     lines.push('- 表达清晰度自适应（在线习得）：用户多次使用慢速重读，请尽量使用简短平实的单句，避免长定语和专业词。');
   }
 
-  if (p.directionStyle === 'clock') {
-    lines.push('- 方位表达习惯（钟表方向）：优先使用以用户面朝为12点的钟表方向播报方位（如12点正前方、2点右前方、9点左侧）。');
+  if (p.directionStyle === 'clock' && p.directionStyleExplicit) {
+    lines.push('- 方位表达习惯（用户显式指定钟表方向）：使用以用户面朝为12点的钟表方向播报方位。');
   } else {
-    lines.push('- 方位表达习惯（左右前方位）：统一使用正前方、左前方、右前方、左侧、右侧描述方位。');
+    lines.push('- 方位表达习惯（自然八方位，严禁使用“几点钟”）：统一使用正前方、左前方、右前方、左侧、右侧、左后方、右后方描述位置（结合三摄朝向：正前摄对应正前/左前/右前，左偏后摄对应左侧/左后方，右偏后摄对应右侧/右后方）。');
   }
 
   // Inject promoted online-learned salience slots for this skill (plus global followup_qa slots)

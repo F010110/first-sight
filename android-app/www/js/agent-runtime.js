@@ -19,9 +19,9 @@ function normalizeBaseUrl(url) {
 }
 
 const DIRECTION_LABELS = {
-  front: '正前方 (front)',
-  left: '左侧 (left)',
-  right: '右侧 (right)',
+  front: '正前方摄像头（画面中央为正前方，偏左为左前方，偏右为右前方）',
+  left: '左侧偏后摄像头（画面靠前为左侧，靠后为左后方）',
+  right: '右侧偏后摄像头（画面靠前为右侧，靠后为右后方）',
 };
 
 /**
@@ -103,8 +103,10 @@ async function callChatStreamOnce({
 
   const flushSentences = (forceAll = false) => {
     if (toolMap.size > 0) return; // Don't speak partial text if model is issuing tool calls
-    while (true) {
-      const m = sentenceBuf.match(/^([\s\S]*?[。！？!?；;\n])/);
+    // Only split mid-stream when an unusually long reply exceeds 160 chars at a major full stop,
+    // so normal 40-150 char replies synthesize in ONE smooth single-shot TTS call with zero 429s!
+    while (!forceAll && sentenceBuf.length >= 160) {
+      const m = sentenceBuf.match(/^([\s\S]{80,200}?[。！？!?\n])/);
       if (!m) break;
       const chunk = cleanSpokenText(m[1]);
       sentenceBuf = sentenceBuf.slice(m[1].length);
@@ -302,7 +304,7 @@ export async function runAgentTurn({
       }
       fsLog('SKILL', { name, args });
 
-      const execRes = await skillExecutor(name, args);
+      const execRes = await skillExecutor(name, args, { capturedLiveFrames });
       if (execRes?.liveFrames?.length) {
         capturedLiveFrames.push(...execRes.liveFrames);
       }

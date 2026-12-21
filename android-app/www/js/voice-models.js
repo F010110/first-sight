@@ -420,22 +420,28 @@ export async function synthesizeQwenTtsUrl({
 
   const reqUrl = `${origin}/api/v1/services/aigc/multimodal-generation/generation`;
   const t0 = performance.now();
-  const res = await fetchImpl(reqUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey.trim()}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: model || 'qwen3-tts-flash',
-      input: {
-        text,
-        voice: voice || 'Cherry',
-        language_type: 'Chinese',
+  let res = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    res = await fetchImpl(reqUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey.trim()}`,
+        'Content-Type': 'application/json',
       },
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
+      body: JSON.stringify({
+        model: model || 'qwen3-tts-flash',
+        input: {
+          text,
+          voice: voice || 'Cherry',
+          language_type: 'Chinese',
+        },
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (res.status !== 429 || attempt === 1) break;
+    fsLog('TTS', { action: 'retry_429', attempt: attempt + 1 });
+    await new Promise((r) => setTimeout(r, 320));
+  }
 
   if (!res.ok) {
     fsError('TTS', { status: res.status, url: reqUrl, ms: Math.round(performance.now() - t0) });
@@ -513,15 +519,8 @@ export class HybridVoiceSpeaker {
       return;
     }
 
-    const audioPromise = synthesizeQwenTtsUrl({
-      vlmBaseUrl: this.vlmBaseUrl,
-      apiKey: this.apiKey,
-      text: clean,
-      voice: this.voice,
-      model: this.model,
-    }).catch(() => null);
-
-    this.queue.push({ text: clean, rate: overrideRate || this.rate, audioPromise });
+    // Queue lazily (strict serial synthesis in _drain) to guarantee zero concurrent 429 bursts
+    this.queue.push({ text: clean, rate: overrideRate || this.rate });
     if (!this.draining) void this._drain();
   }
 
@@ -584,7 +583,13 @@ export class HybridVoiceSpeaker {
     try {
       while (this.queue.length > 0 && myEpoch === this.epoch) {
         const item = this.queue.shift();
-        const url = await item.audioPromise;
+        const url = await synthesizeQwenTtsUrl({
+          vlmBaseUrl: this.vlmBaseUrl,
+          apiKey: this.apiKey,
+          text: item.text,
+          voice: this.voice,
+          model: this.model,
+        }).catch(() => null);
         if (myEpoch !== this.epoch) break;
 
         if (url) {
