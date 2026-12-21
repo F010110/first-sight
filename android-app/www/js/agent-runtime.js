@@ -349,3 +349,78 @@ export async function runAgentTurn({
     directHandled,
   };
 }
+
+const COMPACTION_SYSTEM_PROMPT = [
+  '你是随身视障视觉助手“First-Sight”的后台记忆压缩器。',
+  '任务：将【已有历史摘要】与【新增溢出对话】合并压缩成一段紧凑、准确的中文长期记忆摘要（不超过 280 字，纯文本，严禁 Markdown）。',
+  '保留重点：',
+  '1. 提及过的重要物品、出现位置、熟悉场景名称及最新状态变化（新事实覆盖旧事实）；',
+  '2. 用户的个人习惯、偏好、称呼、健康/用药注意事项；',
+  '3. 尚未结束的待办或持续关注需求。',
+  '丢弃寒暄、重复确认、报错提示和无关废话。',
+].join('\n');
+
+/**
+ * Asynchronous background LLM semantic session compaction.
+ * Runs off the critical voice path (0ms added to TTS latency); fails silently if offline.
+ */
+export async function runBackgroundSessionCompaction({
+  sessionStore,
+  vlmBaseUrl,
+  apiKey,
+  model,
+  minOverflowEntries = 8,
+  fetchImpl = fetch,
+}) {
+  const base = normalizeBaseUrl(vlmBaseUrl);
+  if (!base || !apiKey || !sessionStore) return { compacted: false, reason: 'missing_config' };
+
+  const batch = sessionStore.getCompactionBatch({ minOverflowEntries });
+  if (!batch) return { compacted: false, reason: 'below_threshold' };
+
+  const transcript = batch.entries
+    .map((e) => `${e.kind === 'user' ? '用户' : '助手'}：${e.text}`)
+    .join('\n');
+
+  const userPrompt = [
+    batch.prevSummary ? `【已有历史摘要】\n${batch.prevSummary}` : '【已有历史摘要】\n（无）',
+    '',
+    `【新增待压缩对话（共 ${batch.entries.length} 条）】\n${transcript}`,
+    '',
+    '请直接输出合并后的最新压缩摘要（≤280字纯中文）：',
+  ].join('\n');
+
+  try {
+    const res = await fetchImpl(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: model || 'qwen3.8-flash',
+        stream: false,
+        enable_thinking: false,
+        temperature: 0.1,
+        max_tokens: 340,
+        messages: [
+          { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return { compacted: false, reason: `http_${res.status}` };
+    const data = await res.json();
+    const summary = cleanSpokenText(data?.choices?.[0]?.message?.content || '');
+    if (!summary) return { compacted: false, reason: 'empty_summary' };
+
+    await sessionStore.applySemanticCompaction({
+      summary,
+      targetSeq: batch.targetSeq,
+    });
+    return { compacted: true, summary, targetSeq: batch.targetSeq, mergedCount: batch.entries.length };
+  } catch {
+    return { compacted: false, reason: 'network_error' };
+  }
+}

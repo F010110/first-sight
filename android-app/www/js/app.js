@@ -1,4 +1,4 @@
-import { runAgentTurn } from './agent-runtime.js';
+import { runAgentTurn, runBackgroundSessionCompaction } from './agent-runtime.js';
 import {
   BRIDGE_STATES,
   BridgeHealthMonitor,
@@ -83,6 +83,7 @@ let watchLastEtag = '';
 let watchLastAlertAt = 0;
 let lastRepeatAt = 0;
 let speechStartedAtMs = 0;
+let compactionInFlight = false;
 
 function stopThinkingCue() {
   if (thinkingDelayTimer) {
@@ -237,6 +238,24 @@ function syncSettingsForm() {
   updateModeStatusLabel();
 }
 
+async function triggerBackgroundCompaction(minOverflowEntries = 8) {
+  if (compactionInFlight || config.execMode !== 'phone-direct' || !config.vlmApiKey) {
+    return { compacted: false, reason: 'busy_or_unconfigured' };
+  }
+  compactionInFlight = true;
+  try {
+    return await runBackgroundSessionCompaction({
+      sessionStore,
+      vlmBaseUrl: config.vlmBaseUrl,
+      apiKey: config.vlmApiKey,
+      model: config.vlmModel,
+      minOverflowEntries,
+    });
+  } finally {
+    compactionInFlight = false;
+  }
+}
+
 function renderSessionInspector() {
   const sStats = sessionStore.getStats();
   const eStats = episodicMemory.getStats();
@@ -244,18 +263,21 @@ function renderSessionInspector() {
 
   const statEl = $('session-stats-line');
   if (statEl) {
-    statEl.textContent = `持久化 Session：${sStats.totalTurns} 轮对话（${sStats.entryCount} 条记录）· 情景视觉记忆 ${eStats.episodeCount} 条 · 物品档案 ${eStats.entityCount} 个 · 习得偏好 ${beliefs.length} 条`;
+    statEl.textContent = `持久化 Session：${sStats.totalTurns} 轮对话（已语义压缩 ${sStats.compactionCount} 次）· 情景记忆 ${eStats.episodeCount} 条 · 物品档案 ${eStats.entityCount} 个 · 习得偏好 ${beliefs.length} 条`;
   }
 
   const prefBox = $('learned-prefs-box');
   if (prefBox) {
     const items = [
+      ...(sStats.compactedSummary
+        ? [`<div class="mini-item"><span>[长期压缩记忆] ${escapeHtml(sStats.compactedSummary)}</span></div>`]
+        : []),
       ...beliefs.map((b) => `<div class="mini-item"><span>[在线习得] <strong>${escapeHtml(b.label)}</strong> · ${escapeHtml(b.detail)}</span></div>`),
       ...userProfile.personalNotes.map((n) => `<div class="mini-item"><span>[个人备注] ${escapeHtml(n.text)}</span></div>`),
     ];
     prefBox.innerHTML = items.length
       ? items.join('')
-      : '<div class="field-hint">暂无习得偏好或个人备注（可语音说“以后用钟表方向”“记住我对青霉素过敏”）。</div>';
+      : '<div class="field-hint">暂无压缩摘要或偏好（持续使用满 12 轮后自动后台语义压缩，也可点击下方手动触发）。</div>';
   }
 
   const listBox = $('session-entries-box');
@@ -762,6 +784,9 @@ async function executeUserUtterance(rawText) {
       });
     }
 
+    // Fire-and-forget background LLM semantic compaction when overflow turns accumulate (0ms voice latency!)
+    void triggerBackgroundCompaction(8);
+
     if (!result.directHandled) {
       const skillHint = result.skillsUsed.length ? `已用技能：${result.skillsUsed.join(' / ')}` : '';
       setSurface(
@@ -1002,6 +1027,18 @@ async function init() {
     $('fallback-input').value = '';
     $('modal-settings').hidden = true;
     void executeUserUtterance(val);
+  });
+
+  $('btn-compact-now')?.addEventListener('click', async () => {
+    const statEl = $('session-stats-line');
+    if (statEl) statEl.textContent = '正在执行后台 LLM 语义压缩…';
+    const res = await triggerBackgroundCompaction(2);
+    renderSessionInspector();
+    void tts.speakNow(
+      res.compacted
+        ? `已完成记忆压缩，合并了${res.mergedCount}条历史记录`
+        : '当前还没有需要压缩的溢出历史对话',
+    );
   });
 
   $('btn-reset-session').addEventListener('click', async () => {

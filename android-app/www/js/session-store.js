@@ -114,6 +114,8 @@ export class PersistentSessionStore {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       compactedSummary: '',
+      compactedUpToSeq: 0,
+      compactionCount: 0,
       totalTurns: 0,
       lastSpokenAnswer: '',
       lastSkillUsed: '',
@@ -228,7 +230,11 @@ export class PersistentSessionStore {
     const merged = [this.meta.compactedSummary, snippets.slice(-8).join('；')]
       .filter(Boolean)
       .join(' | ');
-    this.meta.compactedSummary = merged.slice(-500);
+    this.meta.compactedSummary = merged.slice(-600);
+    const maxRemovedSeq = removed[removed.length - 1]?.seq || 0;
+    if (maxRemovedSeq > (this.meta.compactedUpToSeq || 0)) {
+      this.meta.compactedUpToSeq = maxRemovedSeq;
+    }
 
     if (this.db) {
       for (const r of removed) {
@@ -236,6 +242,43 @@ export class PersistentSessionStore {
       }
       await idbPut(this.db, STORE_META, this.meta);
     }
+  }
+
+  /**
+   * Returns overflow dialogue entries (older than the active verbatim window and not yet compacted)
+   * ready for asynchronous LLM semantic compaction.
+   */
+  getCompactionBatch({ minOverflowEntries = 8, maxBatchEntries = 16 } = {}) {
+    const dialogue = this.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant');
+    const keepVerbatim = this.activeWindowTurns * 2;
+    if (dialogue.length <= keepVerbatim) return null;
+
+    const overflowAll = dialogue.slice(0, dialogue.length - keepVerbatim);
+    const uncompacted = overflowAll.filter((e) => (e.seq || 0) > (this.meta.compactedUpToSeq || 0));
+    if (uncompacted.length < minOverflowEntries) return null;
+
+    const batch = uncompacted.slice(0, maxBatchEntries);
+    return {
+      prevSummary: this.meta.compactedSummary || '',
+      entries: batch,
+      targetSeq: batch[batch.length - 1].seq,
+    };
+  }
+
+  /**
+   * Commit LLM-distilled semantic summary into persistent IndexedDB metadata.
+   */
+  async applySemanticCompaction({ summary, targetSeq, nowMs = Date.now() }) {
+    const clean = String(summary || '').trim().slice(0, 650);
+    if (!clean) return false;
+    this.meta.compactedSummary = clean;
+    this.meta.compactedUpToSeq = Math.max(this.meta.compactedUpToSeq || 0, Number(targetSeq) || 0);
+    this.meta.compactionCount = (this.meta.compactionCount || 0) + 1;
+    this.meta.updatedAt = nowMs;
+    if (this.db) {
+      await idbPut(this.db, STORE_META, this.meta);
+    }
+    return true;
   }
 
   /**
@@ -285,6 +328,9 @@ export class PersistentSessionStore {
       totalTurns: this.meta.totalTurns || 0,
       entryCount: this.entries.length,
       hasCompactedSummary: Boolean(this.meta.compactedSummary),
+      compactedSummary: this.meta.compactedSummary || '',
+      compactionCount: this.meta.compactionCount || 0,
+      compactedUpToSeq: this.meta.compactedUpToSeq || 0,
       updatedAt: this.meta.updatedAt,
       recentEntries: this.entries.slice(-14).reverse(),
     };
@@ -298,6 +344,8 @@ export class PersistentSessionStore {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       compactedSummary: '',
+      compactedUpToSeq: 0,
+      compactionCount: 0,
       totalTurns: 0,
       lastSpokenAnswer: '',
       lastSkillUsed: '',
