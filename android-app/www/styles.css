@@ -1,36 +1,34 @@
-/* First-Sight Ultra-Minimal Monochrome Full-Screen Interface */
+/* First-Sight Voice-First Single-Accent Dynamic Ring UI
+ * Palette strictly follows one primary state accent color at a time:
+ * - Base bg     : #080E17 (near-black deep blue)
+ * - Idle        : #60C8FF (sky blue)
+ * - Recording   : #FFD43B (bright yellow + very dark warm-yellow ambient bg)
+ * - Thinking    : #BEA6FF (soft purple + very dark purple ambient bg)
+ * - Speaking    : #55E5D1 (bright cyan + very dark cyan ambient bg)
+ * - Disconnected: #FF7066 (coral red + very dark red ambient bg + broken ring)
+ * - Essential text: #FFFFFF
+ */
 
-:root,
-html[data-theme="dark"] {
-  --bg: #000000;
+:root {
+  --bg-base: #080e17;
   --fg: #ffffff;
-  --fg-muted: #9ca3af;
-  --fg-subtle: #6b7280;
-  --accent: #facc15;
-  --dot-ok: #22c55e;
-  --dot-warn: #f59e0b;
-  --dot-err: #ef4444;
-  --sheet-bg: #111318;
-  --sheet-elev: #1b1f27;
-  --sheet-border: #2c3340;
-  --btn-bg: #ffffff;
-  --btn-fg: #000000;
-}
+  --fg-muted: rgba(255, 255, 255, 0.72);
+  --fg-subtle: rgba(255, 255, 255, 0.46);
 
-html[data-theme="light"] {
-  --bg: #ffffff;
-  --fg: #111111;
-  --fg-muted: #4b5563;
-  --fg-subtle: #6b7280;
-  --accent: #1d4ed8;
-  --dot-ok: #16a34a;
-  --dot-warn: #d97706;
-  --dot-err: #dc2626;
-  --sheet-bg: #ffffff;
-  --sheet-elev: #f3f4f6;
-  --sheet-border: #d1d5db;
-  --btn-bg: #111111;
-  --btn-fg: #ffffff;
+  --c-idle: #60c8ff;
+  --c-listen: #ffd43b;
+  --c-think: #bea6ff;
+  --c-speak: #55e5d1;
+  --c-err: #ff7066;
+
+  --accent: var(--c-idle);
+  --screen-bg: #080e17;
+  --aura-bg: rgba(96, 200, 255, 0.14);
+  --amp: 0;
+
+  --sheet-bg: #0f1623;
+  --sheet-elev: #172133;
+  --sheet-border: #26354d;
 }
 
 * {
@@ -43,7 +41,7 @@ html, body {
   padding: 0;
   width: 100%;
   height: 100%;
-  background: var(--bg);
+  background: var(--bg-base);
   color: var(--fg);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   overflow: hidden;
@@ -54,127 +52,283 @@ html, body {
   position: relative;
   width: 100%;
   height: 100dvh;
-  background: var(--bg);
+  background: var(--bg-base);
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Single unobtrusive Settings button in top-right corner */
+/* Single unobtrusive Settings entry */
 .corner-settings-btn {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 14px);
+  top: calc(env(safe-area-inset-top, 0px) + 16px);
   right: 16px;
   z-index: 20;
-  background: transparent;
-  border: 1px solid var(--sheet-border);
-  color: var(--fg-muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.68);
   font-size: 13px;
   font-weight: 600;
-  padding: 6px 12px;
+  padding: 6px 13px;
   border-radius: 999px;
   cursor: pointer;
 }
 
-/* Full-screen pure monochrome tap canvas */
+/* Full-screen single-button voice surface with whole-screen dark state tinting */
 .blind-surface {
   width: 100%;
   height: 100%;
-  background: var(--bg);
+  background-color: var(--screen-bg);
+  background-image: radial-gradient(circle at 50% 44%, var(--aura-bg), transparent 68%);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 64px 28px 40px;
+  padding: 60px 28px 40px;
   outline: none;
+  transition: background-color 0.35s ease, color 0.25s ease;
 }
 
-/* Center connection status indicator */
-.conn-status {
-  display: inline-flex;
+/* Strict Single-Accent State Tokens */
+.blind-surface.state-idle {
+  --accent: var(--c-idle);
+  --screen-bg: #080e17;
+  --aura-bg: rgba(96, 200, 255, 0.13);
+}
+
+.blind-surface.state-listening {
+  --accent: var(--c-listen);
+  --screen-bg: #1d1806;
+  --aura-bg: rgba(255, 212, 59, 0.22);
+}
+
+.blind-surface.state-thinking {
+  --accent: var(--c-think);
+  --screen-bg: #140f24;
+  --aura-bg: rgba(190, 166, 255, 0.20);
+}
+
+.blind-surface.state-speaking {
+  --accent: var(--c-speak);
+  --screen-bg: #071c1b;
+  --aura-bg: rgba(85, 229, 209, 0.20);
+}
+
+.blind-surface.state-disconnected,
+.blind-surface.state-alert {
+  --accent: var(--c-err);
+  --screen-bg: #1f0c0c;
+  --aura-bg: rgba(255, 112, 102, 0.20);
+}
+
+/* Central Large Dynamic Ring (58% screen width) */
+.ring-stage {
+  position: relative;
+  width: min(60vw, 252px);
+  height: min(60vw, 252px);
+  min-width: 196px;
+  min-height: 196px;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--fg-muted);
-  margin-bottom: 24px;
-}
-
-.conn-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dot-ok);
+  justify-content: center;
+  color: var(--accent);
+  margin-bottom: 34px;
   flex-shrink: 0;
+  transition: transform 0.08s ease-out;
 }
 
-.conn-status.warn .conn-dot {
-  background: var(--dot-warn);
+.ring-aura {
+  position: absolute;
+  inset: -8%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--aura-bg) 0%, transparent 70%);
+  pointer-events: none;
 }
 
-.conn-status.err .conn-dot {
-  background: var(--dot-err);
+.ring-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 18px var(--aura-bg));
 }
 
+.ring-outer {
+  opacity: 0.24;
+  transform-origin: 120px 120px;
+}
+
+.ring-main {
+  transform-origin: 120px 120px;
+  transition: stroke 0.25s ease, stroke-dasharray 0.25s ease;
+}
+
+/* Link status reflected cleanly in ring geometry (C = 2*pi*92 ≈ 578.05) */
+.blind-surface.link-no-image:not(.state-disconnected):not(.state-alert) .ring-main {
+  stroke-dasharray: 36 12.17;
+}
+
+.blind-surface.state-disconnected .ring-main,
+.blind-surface.state-alert .ring-main {
+  stroke-dasharray: 48 24.26;
+}
+
+.center-icon {
+  position: absolute;
+  width: 34%;
+  height: 34%;
+  color: var(--accent);
+  transition: opacity 0.2s ease, transform 0.15s ease;
+}
+
+.icon-broken {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.blind-surface.state-disconnected .icon-mic,
+.blind-surface.state-alert .icon-mic {
+  opacity: 0;
+}
+
+.blind-surface.state-disconnected .icon-broken,
+.blind-surface.state-alert .icon-broken {
+  opacity: 1;
+}
+
+/* Smooth Non-Flickering State Animations */
+.blind-surface.state-idle .ring-main {
+  animation: ring-breathe 4.2s ease-in-out infinite;
+}
+
+.blind-surface.state-idle .ring-outer {
+  animation: ring-breathe 4.2s ease-in-out infinite 0.5s;
+}
+
+/* Recording ring reacts live to real microphone RMS amplitude (--amp) */
+.blind-surface.state-listening .ring-stage {
+  transform: scale(calc(1 + var(--amp, 0) * 0.14));
+}
+
+.blind-surface.state-listening .ring-outer {
+  transform: scale(calc(1.03 + var(--amp, 0) * 0.22));
+  opacity: calc(0.28 + var(--amp, 0) * 0.45);
+}
+
+/* Thinking ring slowly rotates a clean open arc */
+.blind-surface.state-thinking .ring-main {
+  stroke-dasharray: 420 160;
+  animation: ring-spin 2.0s linear infinite;
+}
+
+/* Speaking ring gently pulses with voice rhythm */
+.blind-surface.state-speaking .ring-main {
+  animation: ring-speak 1.35s ease-in-out infinite alternate;
+}
+
+.blind-surface.state-speaking .ring-outer {
+  animation: ring-speak-outer 1.35s ease-in-out infinite alternate;
+}
+
+@keyframes ring-breathe {
+  0%, 100% { transform: scale(0.97); opacity: 0.86; }
+  50% { transform: scale(1.03); opacity: 1; }
+}
+
+@keyframes ring-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ring-speak {
+  0% { transform: scale(0.97); opacity: 0.88; }
+  100% { transform: scale(1.05); opacity: 1; }
+}
+
+@keyframes ring-speak-outer {
+  0% { transform: scale(1.0); opacity: 0.22; }
+  100% { transform: scale(1.12); opacity: 0.46; }
+}
+
+/* Respect explicit "Reduce Motion" setting AND OS accessibility preference */
+html[data-reduce-motion="true"] .ring-main,
+html[data-reduce-motion="true"] .ring-outer,
+html[data-reduce-motion="true"] .ring-stage {
+  animation: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ring-main,
+  .ring-outer,
+  .ring-stage {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* Essential Text Hierarchy (pure white, cleanly hideable) */
 .blind-state {
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 800;
-  letter-spacing: 0.5px;
+  letter-spacing: 1px;
   color: var(--fg);
   margin-bottom: 10px;
 }
 
-.blind-surface.listening .blind-state {
-  color: var(--dot-ok);
-}
-
-.blind-surface.thinking .blind-state {
-  color: var(--accent);
-}
-
-.blind-surface.alert .blind-state {
-  color: var(--dot-err);
-}
-
-.blind-sub {
+.blind-conn-hint {
   font-size: 13px;
+  font-weight: 600;
   color: var(--fg-subtle);
-  margin-bottom: 22px;
+  margin-bottom: 14px;
 }
 
 .blind-question {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--fg-muted);
-  margin-bottom: 12px;
-  max-width: 92%;
+  margin-bottom: 10px;
+  max-width: 90%;
   word-break: break-word;
   line-height: 1.45;
 }
 
 .blind-text {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 600;
   line-height: 1.55;
   color: var(--fg);
-  max-width: 94%;
-  max-height: 42dvh;
+  max-width: 92%;
+  max-height: 28dvh;
   overflow-y: auto;
   word-break: break-word;
 }
 
 .blind-watch-tag {
-  margin-top: 24px;
-  font-size: 13.5px;
+  margin-top: 16px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--accent);
 }
 
-/* Settings & Session Modal */
+/* Text display modes */
+html[data-text-mode="minimal"] .blind-question,
+html[data-text-mode="minimal"] .blind-text {
+  display: none !important;
+}
+
+html[data-text-mode="none"] .blind-state,
+html[data-text-mode="none"] .blind-conn-hint,
+html[data-text-mode="none"] .blind-question,
+html[data-text-mode="none"] .blind-text,
+html[data-text-mode="none"] .blind-watch-tag {
+  display: none !important;
+}
+
+/* Settings Modal */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.72);
+  background: rgba(4, 7, 13, 0.78);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -256,13 +410,14 @@ html, body {
 
 .inline-row input[type="range"] {
   flex: 1;
+  accent-color: var(--c-idle);
 }
 
 .toggle-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border-radius: 10px;
   background: var(--sheet-elev);
   border: 1px solid var(--sheet-border);
@@ -274,6 +429,7 @@ html, body {
   width: 17px;
   height: 17px;
   flex-shrink: 0;
+  accent-color: var(--c-idle);
 }
 
 .form-actions {
@@ -296,8 +452,8 @@ html, body {
 }
 
 .btn-primary {
-  background: var(--btn-bg);
-  color: var(--btn-fg);
+  background: var(--c-idle);
+  color: #080e17;
 }
 
 .btn-secondary {
@@ -313,15 +469,15 @@ html, body {
 }
 
 .btn-danger {
-  background: rgba(239, 68, 68, 0.16);
-  color: #f87171;
-  border: 1px solid #ef4444;
+  background: rgba(255, 112, 102, 0.16);
+  color: var(--c-err);
+  border: 1px solid var(--c-err);
 }
 
 .divider {
   border: none;
   border-top: 1px solid var(--sheet-border);
-  margin: 16px 0;
+  margin: 14px 0;
 }
 
 .mini-list {

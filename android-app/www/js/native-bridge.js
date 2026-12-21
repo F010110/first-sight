@@ -37,6 +37,11 @@ export function playListenStartCue() {
   setTimeout(() => playTone(840, 0.07, 0.09), 65);
 }
 
+export function playListenEndCue() {
+  playTone(760, 0.06, 0.09);
+  setTimeout(() => playTone(520, 0.08, 0.09), 65);
+}
+
 export function playQuickScanCue() {
   playTone(540, 0.06, 0.09);
   setTimeout(() => playTone(720, 0.06, 0.09), 70);
@@ -68,6 +73,29 @@ export async function hapticTap(style = 'LIGHT') {
   try {
     if (navigator.vibrate) navigator.vibrate(style === 'HEAVY' ? [60, 40, 60] : 35);
   } catch {}
+}
+
+export async function hapticDoubleShort() {
+  await hapticTap('LIGHT');
+  await new Promise((r) => setTimeout(r, 95));
+  await hapticTap('LIGHT');
+}
+
+export async function hapticLongDisconnect() {
+  const Haptics = getCapPlugin('Haptics');
+  if (Haptics?.vibrate) {
+    try {
+      await Haptics.vibrate({ duration: 360 });
+      return;
+    } catch {}
+  }
+  try {
+    if (navigator.vibrate) {
+      navigator.vibrate(360);
+      return;
+    }
+  } catch {}
+  await hapticTap('HEAVY');
 }
 
 /**

@@ -10,11 +10,14 @@ import {
 } from './episodic-memory.js';
 import {
   capturePhoneCameraFrame,
+  hapticDoubleShort,
+  hapticLongDisconnect,
   hapticTap,
   loadSettingJson,
   LocalSpeechInput,
   playAlertCue,
   playErrorCue,
+  playListenEndCue,
   playListenStartCue,
   playQuickScanCue,
   playThinkingTick,
@@ -41,10 +44,19 @@ import {
   checkWatchDirect,
   fetchPcBridgeFrames,
 } from './vlm-client.js';
+import {
+  CloudWavSpeechRecorder,
+  HybridVoiceSpeaker,
+  transcribeWithQwenAsr,
+} from './voice-models.js';
 
 const CONFIG_KEY = 'first_sight_app_config_v1';
 const DEFAULT_CONFIG = {
-  theme: 'dark', // 'dark' | 'light' pure monochrome
+  asrMode: 'cloud', // 'cloud' (qwen3-asr-flash) | 'device'
+  ttsMode: 'neural', // 'neural' (qwen3-tts-flash) | 'native'
+  ttsVoice: 'Cherry', // Cherry / Serena / Chelsie / Ethan
+  textMode: 'transcript', // 'transcript' | 'minimal' | 'none'
+  reduceMotion: false,
   execMode: 'phone-direct',
   cameraSource: 'pc-bridge',
   bridgeUrl: 'http://192.168.137.1:8890',
@@ -52,15 +64,17 @@ const DEFAULT_CONFIG = {
   vlmBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   vlmApiKey: '',
   vlmModel: 'qwen3.8-flash',
-  ttsRate: 1.15,
+  ttsRate: 1.1,
   guardSettings: false,
   autoPhoneCameraFallback: false,
 };
 
 const $ = (id) => document.getElementById(id);
 
-const tts = new StreamingLocalTts();
-const speechIn = new LocalSpeechInput();
+const nativeTts = new StreamingLocalTts();
+const speaker = new HybridVoiceSpeaker(nativeTts);
+const deviceSpeechIn = new LocalSpeechInput();
+const cloudRecorder = new CloudWavSpeechRecorder();
 const sessionStore = new PersistentSessionStore({ maxPersistedEntries: 160, activeWindowTurns: 8 });
 const episodicMemory = new PersistentEpisodicMemory({ maxEpisodes: 120 });
 const bridgeMonitor = new BridgeHealthMonitor({
@@ -73,6 +87,7 @@ const bridgeMonitor = new BridgeHealthMonitor({
 let config = { ...DEFAULT_CONFIG };
 let userProfile = normalizeProfile(DEFAULT_PROFILE);
 let busy = false;
+let uiState = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'disconnected' | 'alert'
 let currentAbort = null;
 let thinkingTickTimer = null;
 let thinkingDelayTimer = null;
@@ -84,6 +99,10 @@ let watchLastAlertAt = 0;
 let lastRepeatAt = 0;
 let speechStartedAtMs = 0;
 let compactionInFlight = false;
+
+function isRecordingActive() {
+  return cloudRecorder.active || deviceSpeechIn.active;
+}
 
 function stopThinkingCue() {
   if (thinkingDelayTimer) {
@@ -112,38 +131,54 @@ function escapeHtml(raw) {
     .replace(/"/g, '&quot;');
 }
 
-function applyTheme() {
-  const theme = config.theme === 'light' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', theme);
+function applyDisplayPreferences() {
+  const root = document.documentElement;
+  root.setAttribute('data-text-mode', config.textMode || 'transcript');
+  root.setAttribute('data-reduce-motion', config.reduceMotion ? 'true' : 'false');
+}
+
+function setLiveAmplitude(level) {
+  const surface = $('blind-surface');
+  if (!surface) return;
+  const clamped = Math.max(0, Math.min(1, Number(level) || 0));
+  surface.style.setProperty('--amp', clamped.toFixed(3));
+}
+
+function getEffectiveIdleState() {
+  if (config.cameraSource === 'pc-bridge' && bridgeMonitor.state === BRIDGE_STATES.PC_DISCONNECTED) {
+    return 'disconnected';
+  }
+  return 'idle';
+}
+
+function renderSurfaceClasses() {
+  const surface = $('blind-surface');
+  if (!surface) return;
+  const effective = uiState === 'idle' ? getEffectiveIdleState() : uiState;
+  const classes = ['blind-surface', `state-${effective}`];
+  if (config.cameraSource === 'pc-bridge' && bridgeMonitor.state === BRIDGE_STATES.PC_CONNECTED_NO_IMAGE) {
+    classes.push('link-no-image');
+  }
+  surface.className = classes.join(' ');
+
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', theme === 'light' ? '#ffffff' : '#000000');
+    const bgByState = {
+      idle: '#080e17',
+      listening: '#1d1806',
+      thinking: '#140f24',
+      speaking: '#071c1b',
+      disconnected: '#1f0c0c',
+      alert: '#1f0c0c',
+    };
+    metaTheme.setAttribute('content', bgByState[effective] || '#080e17');
   }
 }
 
-async function persistProfile() {
-  await saveSettingJson(PROFILE_STORAGE_KEY, userProfile);
-}
-
-function setConnStatus(level, label) {
-  const el = $('conn-status');
-  if (!el) return;
-  el.className = `conn-status ${level || ''}`;
-  $('conn-label').textContent = label;
-}
-
-function setSurface(mode, title, sub = undefined, question = undefined, body = undefined) {
-  $('blind-surface').className = `blind-surface ${mode || ''}`;
+function setSurface(state, title, question = undefined, body = undefined) {
+  uiState = state || 'idle';
+  renderSurfaceClasses();
   $('blind-state').textContent = title;
-  if (sub !== undefined) {
-    const sEl = $('blind-sub');
-    if (sub) {
-      sEl.textContent = sub;
-      sEl.hidden = false;
-    } else {
-      sEl.hidden = true;
-    }
-  }
   if (question !== undefined) {
     const qEl = $('blind-question');
     if (question) {
@@ -164,6 +199,36 @@ function setSurface(mode, title, sub = undefined, question = undefined, body = u
   }
 }
 
+function updateConnectionHint() {
+  const hint = $('blind-conn-hint');
+  if (!hint) return;
+  renderSurfaceClasses();
+
+  if (config.execMode === 'phone-direct' && !config.vlmApiKey) {
+    hint.textContent = '请点击右上角「设置」填写 API Key';
+    hint.hidden = false;
+    return;
+  }
+  if (config.cameraSource === 'phone-camera') {
+    hint.textContent = '';
+    hint.hidden = true;
+    return;
+  }
+  if (bridgeMonitor.state === BRIDGE_STATES.PC_CONNECTED_NO_IMAGE) {
+    hint.textContent = '电脑已连 · 暂未收到摄像头画面（可正常对话/查记忆）';
+    hint.hidden = false;
+    if (uiState === 'idle') $('blind-state').textContent = '轻触说话';
+  } else if (bridgeMonitor.state === BRIDGE_STATES.PC_DISCONNECTED) {
+    hint.textContent = '未连电脑 · 独立运行中（可对话/查记忆/手机拍照）';
+    hint.hidden = false;
+    if (uiState === 'idle') $('blind-state').textContent = '未连电脑';
+  } else {
+    hint.textContent = '';
+    hint.hidden = true;
+    if (uiState === 'idle') $('blind-state').textContent = '轻触说话';
+  }
+}
+
 function getBridgeStatusSummaryForPrompt() {
   if (config.cameraSource === 'phone-camera') {
     return '当前配置为手机自带摄像头模式（独立运行）。';
@@ -180,23 +245,13 @@ function getBridgeStatusSummaryForPrompt() {
   }
 }
 
-function updateModeStatusLabel() {
-  if (config.execMode === 'phone-direct' && !config.vlmApiKey) {
-    setConnStatus('warn', '请在右上角设置填写 API Key');
-    return;
-  }
-  if (config.cameraSource === 'phone-camera') {
-    setConnStatus('', '手机独立运行 · 自带相机');
-    return;
-  }
-  const pill = bridgeMonitor.getStatusPill();
-  setConnStatus(pill.level, pill.label);
-}
-
 function handleBridgeMonitorResult(res, { allowVoice = true } = {}) {
-  updateModeStatusLabel();
-  if (allowVoice && res.voiceNotice && !busy && !tts.speaking && !speechIn.active) {
-    void tts.speakNow(res.voiceNotice);
+  updateConnectionHint();
+  if (allowVoice && res.voiceNotice && !busy && !speaker.speaking && !isRecordingActive()) {
+    if (res.state === BRIDGE_STATES.PC_DISCONNECTED || res.state === BRIDGE_STATES.PC_CONNECTED_NO_IMAGE) {
+      void hapticLongDisconnect();
+    }
+    void speaker.speakNow(res.voiceNotice);
   }
 }
 
@@ -207,7 +262,7 @@ function startBridgeHealthLoop() {
   }
   bridgeMonitor.reset();
   if (config.cameraSource !== 'pc-bridge') {
-    updateModeStatusLabel();
+    updateConnectionHint();
     return;
   }
   const runProbe = async () => {
@@ -220,8 +275,23 @@ function startBridgeHealthLoop() {
   bridgeProbeTimer = setInterval(runProbe, 6000);
 }
 
+function syncSpeakerConfig() {
+  speaker.configure({
+    mode: config.ttsMode || 'neural',
+    voice: config.ttsVoice || 'Cherry',
+    model: 'qwen3-tts-flash',
+    vlmBaseUrl: config.vlmBaseUrl,
+    apiKey: config.vlmApiKey,
+    rate: config.ttsRate || 1.1,
+  });
+}
+
 function syncSettingsForm() {
-  $('cfg-theme').value = config.theme === 'light' ? 'light' : 'dark';
+  $('cfg-asr-mode').value = config.asrMode || 'cloud';
+  $('cfg-tts-mode').value = config.ttsMode || 'neural';
+  $('cfg-tts-voice').value = config.ttsVoice || 'Cherry';
+  $('cfg-text-mode').value = config.textMode || 'transcript';
+  $('cfg-reduce-motion').checked = Boolean(config.reduceMotion);
   $('cfg-exec-mode').value = config.execMode;
   $('cfg-camera-source').value = config.cameraSource;
   $('cfg-bridge-url').value = config.bridgeUrl;
@@ -233,9 +303,13 @@ function syncSettingsForm() {
   $('tts-rate-val').textContent = Number(config.ttsRate).toFixed(2);
   $('cfg-guard-settings').checked = Boolean(config.guardSettings);
   $('cfg-auto-phone-fallback').checked = Boolean(config.autoPhoneCameraFallback);
-  tts.setRate(config.ttsRate);
-  applyTheme();
-  updateModeStatusLabel();
+  syncSpeakerConfig();
+  applyDisplayPreferences();
+  updateConnectionHint();
+}
+
+async function persistProfile() {
+  await saveSettingJson(PROFILE_STORAGE_KEY, userProfile);
 }
 
 async function triggerBackgroundCompaction(minOverflowEntries = 8) {
@@ -277,7 +351,7 @@ function renderSessionInspector() {
     ];
     prefBox.innerHTML = items.length
       ? items.join('')
-      : '<div class="field-hint">暂无压缩摘要或偏好（持续使用满 12 轮后自动后台语义压缩，也可点击下方手动触发）。</div>';
+      : '<div class="field-hint">暂无压缩摘要或偏好（持续使用满 12 轮后自动后台语义压缩）。</div>';
   }
 
   const listBox = $('session-entries-box');
@@ -316,7 +390,7 @@ function startWatch(target) {
   watchTarget = target;
   watchLastAlertAt = 0;
   const tag = $('blind-watch-tag');
-  tag.textContent = `持续关注中：${target}`;
+  tag.textContent = `持续关注：${target}`;
   tag.hidden = false;
 
   const tick = async () => {
@@ -347,8 +421,8 @@ function startWatch(target) {
           const msg = `${check.direction}发现${watchTarget}，${check.summary}`;
           await hapticTap('HEAVY');
           playAlertCue();
-          setSurface('alert', '发现关注目标', `持续关注：${watchTarget}`, undefined, msg);
-          void tts.speakNow(msg);
+          setSurface('speaking', '发现目标', `持续关注：${watchTarget}`, msg);
+          void speaker.speakNow(msg);
           void episodicMemory.recordEpisode({
             question: `持续关注：${watchTarget}`,
             summary: msg,
@@ -365,9 +439,6 @@ function startWatch(target) {
   void tick();
 }
 
-/**
- * Non-throwing frame fetcher used by VLM visual skills.
- */
 async function acquireFramesGracefully({ forcePhoneCamera = false } = {}) {
   if (forcePhoneCamera || config.cameraSource === 'phone-camera') {
     try {
@@ -441,8 +512,8 @@ async function triggerRepeatLast(forceSlow = false) {
   const last = sessionStore.getLastSpokenAnswer();
   if (!last) {
     const msg = '还没有可重读的上一条回答';
-    setSurface('', '轻触屏幕说话', '', null, msg);
-    void tts.speakNow(msg);
+    setSurface('idle', '轻触说话', null, msg);
+    void speaker.speakNow(msg);
     return;
   }
   const now = Date.now();
@@ -454,7 +525,7 @@ async function triggerRepeatLast(forceSlow = false) {
     userProfile = learned.profile;
     if (learned.suggestedRate) {
       config.ttsRate = learned.suggestedRate;
-      tts.setRate(config.ttsRate);
+      syncSpeakerConfig();
       void saveSettingJson(CONFIG_KEY, config);
     }
     void persistProfile();
@@ -463,14 +534,11 @@ async function triggerRepeatLast(forceSlow = false) {
   const rate = useSlow ? 0.85 : null;
   await hapticTap('LIGHT');
   playTone(useSlow ? 520 : 640, 0.06);
-  setSurface('speaking', useSlow ? '慢速重读…' : '正在重读…', '', null, last);
+  setSurface('speaking', useSlow ? '慢速重读' : '播报中', null, last);
   speechStartedAtMs = Date.now();
-  await tts.speakNow(last, rate);
+  await speaker.speakNow(last, rate);
 }
 
-/**
- * Strict Skill Executor called ONLY by the VLM inside runAgentTurn().
- */
 async function executeVlmSkill(skillName, args = {}) {
   switch (skillName) {
     case 'capture_panoramic_view': {
@@ -532,9 +600,7 @@ async function executeVlmSkill(skillName, args = {}) {
     case 'check_daily_state': {
       const snap = await acquireFramesGracefully({ forcePhoneCamera: false });
       if (!snap.available) {
-        return {
-          toolOutput: { available: false, notice: snap.notice },
-        };
+        return { toolOutput: { available: false, notice: snap.notice } };
       }
       return {
         liveFrames: snap.frames,
@@ -549,9 +615,7 @@ async function executeVlmSkill(skillName, args = {}) {
     case 'capture_phone_camera': {
       const snap = await acquireFramesGracefully({ forcePhoneCamera: true });
       if (!snap.available) {
-        return {
-          toolOutput: { available: false, notice: snap.notice },
-        };
+        return { toolOutput: { available: false, notice: snap.notice } };
       }
       return {
         liveFrames: snap.frames,
@@ -569,9 +633,7 @@ async function executeVlmSkill(skillName, args = {}) {
         return { toolOutput: { ok: true, watching: false, message: '已停止持续关注' } };
       }
       const target = String(args.target || '').trim();
-      if (!target) {
-        return { toolOutput: { ok: false, error: '未指定要持续关注的目标' } };
-      }
+      if (!target) return { toolOutput: { ok: false, error: '未指定要持续关注的目标' } };
       startWatch(target);
       return { toolOutput: { ok: true, watching: true, target, message: `已开始后台持续关注${target}` } };
     }
@@ -600,7 +662,6 @@ async function executeVlmSkill(skillName, args = {}) {
     case 'save_memory_or_preference': {
       const kind = args.kind || 'personal_note';
       const changes = [];
-
       if (args.direction_style === 'clock' || args.direction_style === 'relative') {
         userProfile = normalizeProfile({ ...userProfile, directionStyle: args.direction_style });
         changes.push(`方位习惯=${args.direction_style}`);
@@ -630,9 +691,7 @@ async function executeVlmSkill(skillName, args = {}) {
         userProfile = addPersonalNote(userProfile, args.summary, cat);
         changes.push(`备注=${args.summary}`);
       }
-      if (changes.length > 0) {
-        await persistProfile();
-      }
+      if (changes.length > 0) await persistProfile();
 
       let pinnedPhoto = false;
       if (kind === 'pin_scene' || kind === 'pin_object' || args.pin_current_frame) {
@@ -650,15 +709,7 @@ async function executeVlmSkill(skillName, args = {}) {
         pinnedPhoto = frames.length > 0;
         changes.push(`情景钉选=${args.scene_tag || args.entity_name || '已保存'}`);
       }
-
-      return {
-        toolOutput: {
-          ok: true,
-          persisted: true,
-          pinned_photo: pinnedPhoto,
-          saved_changes: changes,
-        },
-      };
+      return { toolOutput: { ok: true, persisted: true, pinned_photo: pinnedPhoto, saved_changes: changes } };
     }
 
     case 'control_playback': {
@@ -673,8 +724,8 @@ async function executeVlmSkill(skillName, args = {}) {
       if (args.action === 'new_session') {
         await sessionStore.resetSession();
         const msg = '已开启全新会话，你的长期情景记忆与偏好仍已保留';
-        setSurface('speaking', '已开启新会话', '', null, msg);
-        void tts.speakNow(msg);
+        setSurface('speaking', '播报中', null, msg);
+        void speaker.speakNow(msg);
         return { stopAgentLoop: true, directSpokenText: msg, toolOutput: { ok: true } };
       }
       return { toolOutput: { ok: false } };
@@ -688,18 +739,16 @@ async function executeVlmSkill(skillName, args = {}) {
 async function executeUserUtterance(rawText) {
   const text = String(rawText || '').trim();
   if (!text) {
-    setSurface('', '轻触屏幕说话', '');
+    setSurface('idle', '轻触说话');
     return;
   }
 
-  // Only zero-latency local playback repeat/slow-read bypasses network
   const instant = matchInstantLocalShortcut(text);
   if (instant && instant.action === 'repeat_last') {
     await triggerRepeatLast(Boolean(instant.slow));
     return;
   }
 
-  // Implicit online learning: detect repeated follow-up topics to auto-promote salience slots
   const slotUpdate = recordFollowupSlotSignal(userProfile, sessionStore.getLastSkillUsed(), text);
   if (slotUpdate.promotedSlot) {
     userProfile = slotUpdate.profile;
@@ -711,10 +760,9 @@ async function executeUserUtterance(rawText) {
   }
   currentAbort = new AbortController();
   busy = true;
-  await tts.stop();
-  playTone(540, 0.06);
+  await speaker.stop();
 
-  setSurface('thinking', '正在思考…', '', text, '');
+  setSurface('thinking', '思考中', text, '');
   startThinkingCue();
 
   try {
@@ -727,20 +775,19 @@ async function executeUserUtterance(rawText) {
       stopThinkingCue();
       await sessionStore.appendEntry({ kind: 'user', text });
       await sessionStore.appendEntry({ kind: 'assistant', text: res.answer });
-      setSurface('speaking', '正在播报…', '', text, res.answer);
+      setSurface('speaking', '播报中', text, res.answer);
       speechStartedAtMs = Date.now();
-      await tts.speakNow(res.answer);
+      await speaker.speakNow(res.answer);
       return;
     }
 
-    // Pure offline recall if user has not entered API key yet
     if (!config.vlmApiKey) {
       stopThinkingCue();
       const localRecall = episodicMemory.formatDirectRecallSummary(text);
-      const msg = localRecall || '请先点击右上角“设置”填写大模型 API Key';
-      setSurface('speaking', localRecall ? '本地记忆' : '需要设置', '', text, msg);
+      const msg = localRecall || '请先点击右上角“设置”填写 API Key';
+      setSurface('speaking', '播报中', text, msg);
       speechStartedAtMs = Date.now();
-      await tts.speakNow(msg);
+      await speaker.speakNow(msg);
       return;
     }
 
@@ -756,25 +803,24 @@ async function executeUserUtterance(rawText) {
       skillExecutor: executeVlmSkill,
       signal: currentAbort.signal,
       onSkillStart: (_name, displayName) => {
-        setSurface('thinking', `正在${displayName}…`, `技能：${displayName}`, text);
+        setSurface('thinking', `${displayName}中`, text);
       },
       onDelta: (partial) => {
-        setSurface(firstSpoken ? 'speaking' : 'thinking', firstSpoken ? '正在播报…' : '正在回答…', undefined, text, partial);
+        setSurface(firstSpoken ? 'speaking' : 'thinking', firstSpoken ? '播报中' : '思考中', text, partial);
       },
       onSentence: (sentence) => {
         if (!firstSpoken) {
           firstSpoken = true;
           speechStartedAtMs = Date.now();
           stopThinkingCue();
-          setSurface('speaking', '正在播报…', undefined, text);
+          setSurface('speaking', '播报中', text);
         }
-        tts.enqueue(sentence);
+        speaker.enqueue(sentence);
       },
     });
 
     stopThinkingCue();
 
-    // Silently persist captured visual episode to IndexedDB when live frames were used
     if (result.capturedLiveFrames.length > 0 && result.answer) {
       void episodicMemory.recordEpisode({
         question: text,
@@ -784,15 +830,12 @@ async function executeUserUtterance(rawText) {
       });
     }
 
-    // Fire-and-forget background LLM semantic compaction when overflow turns accumulate (0ms voice latency!)
     void triggerBackgroundCompaction(8);
 
     if (!result.directHandled) {
-      const skillHint = result.skillsUsed.length ? `已用技能：${result.skillsUsed.join(' / ')}` : '';
       setSurface(
-        tts.speaking ? 'speaking' : '',
-        tts.speaking ? '正在播报…' : '轻触屏幕说话',
-        skillHint,
+        speaker.speaking ? 'speaking' : 'idle',
+        speaker.speaking ? '播报中' : '轻触说话',
         text,
         result.answer || '已完成',
       );
@@ -803,43 +846,108 @@ async function executeUserUtterance(rawText) {
     await hapticTap('HEAVY');
     playErrorCue();
     const msg = err?.message || '暂时无法回答，请检查设置后重试';
-    setSurface('alert', '轻触屏幕重试', '', text, msg);
-    void tts.speakNow(msg);
+    setSurface('alert', '轻触重试', text, msg);
+    void speaker.speakNow(msg);
   } finally {
     stopThinkingCue();
     busy = false;
     currentAbort = null;
+    updateConnectionHint();
   }
 }
 
 async function handleVoiceTrigger() {
-  if (tts.speaking) {
+  // Barge-in during TTS playback
+  if (speaker.speaking) {
     const spokenElapsed = Date.now() - speechStartedAtMs;
-    await tts.stop();
+    await speaker.stop();
     if (speechStartedAtMs > 0 && spokenElapsed > 250 && spokenElapsed < 2800) {
       userProfile = recordEarlyBargeInSignal(userProfile, sessionStore.getLastSkillUsed());
       void persistProfile();
     }
   }
-  if (speechIn.active) {
-    await speechIn.stop();
-    setSurface('', '轻触屏幕说话', '');
+
+  // Tap while recording -> finish & send immediately!
+  if (cloudRecorder.active) {
+    playListenEndCue();
+    void hapticDoubleShort();
+    await cloudRecorder.stopAndEmit();
     return;
   }
+  if (deviceSpeechIn.active) {
+    playListenEndCue();
+    void hapticDoubleShort();
+    await deviceSpeechIn.stop();
+    setSurface('idle', '轻触说话');
+    return;
+  }
+
+  // Start recording: short rising chime + 1 short vibration
   await hapticTap('LIGHT');
   playListenStartCue();
-  setSurface('listening', '正在聆听…', '', null, '请直接说话…');
+  setLiveAmplitude(0);
+  setSurface('listening', '聆听中', null, '');
 
-  await speechIn.start({
+  const useCloudAsr = config.asrMode !== 'device' && Boolean(config.vlmApiKey && config.vlmBaseUrl);
+  if (useCloudAsr) {
+    await cloudRecorder.start({
+      onAmplitude: (amp) => {
+        setLiveAmplitude(amp);
+      },
+      onComplete: async (wavBytes) => {
+        setLiveAmplitude(0);
+        playListenEndCue();
+        void hapticDoubleShort();
+        setSurface('thinking', '识别中', null, '');
+        startThinkingCue();
+        try {
+          const text = await transcribeWithQwenAsr({
+            vlmBaseUrl: config.vlmBaseUrl,
+            apiKey: config.vlmApiKey,
+            wavBytes,
+            asrModel: 'qwen3-asr-flash',
+          });
+          stopThinkingCue();
+          if (!text) {
+            setSurface('idle', '轻触说话', null, '没听清刚才的话，轻触屏幕再说一遍');
+            void speaker.speakNow('没听清刚才的话，请再说一遍');
+            return;
+          }
+          await executeUserUtterance(text);
+        } catch (err) {
+          stopThinkingCue();
+          playErrorCue();
+          const msg = err?.message || '语音识别失败，请稍后重试';
+          setSurface('alert', '识别异常', null, msg);
+          void speaker.speakNow('语音识别暂时失败，请再试一次');
+        }
+      },
+      onError: (msg) => {
+        setLiveAmplitude(0);
+        playErrorCue();
+        setSurface('idle', '轻触说话', null, msg);
+        void speaker.speakNow(msg);
+      },
+    });
+    return;
+  }
+
+  // Fallback: Android system SpeechRecognition
+  await deviceSpeechIn.start({
     onPartial: (txt) => {
-      setSurface('listening', '正在聆听…', '', txt, '');
+      setLiveAmplitude(0.45);
+      setSurface('listening', '聆听中', txt, '');
     },
     onFinal: (txt) => {
+      setLiveAmplitude(0);
+      playListenEndCue();
+      void hapticDoubleShort();
       void executeUserUtterance(txt);
     },
     onError: (msg) => {
+      setLiveAmplitude(0);
       playErrorCue();
-      setSurface('alert', '轻触屏幕说话', '', null, msg);
+      setSurface('idle', '轻触说话', null, msg);
     },
   });
 }
@@ -931,7 +1039,7 @@ function bindGuardedButton(btnEl, onOpen) {
       holdTimer = null;
     }
     if (config.guardSettings) {
-      if (!opened) void tts.speakNow('已开启防误触，请长按设置按钮打开');
+      if (!opened) void speaker.speakNow('已开启防误触，请长按设置按钮打开');
       return;
     }
     onOpen();
@@ -945,10 +1053,11 @@ async function init() {
   syncSettingsForm();
   startBridgeHealthLoop();
 
-  tts.onStateChange = (isSpeaking) => {
-    if (!isSpeaking && !busy && !speechIn.active) {
-      $('blind-surface').classList.remove('speaking');
-      $('blind-state').textContent = '轻触屏幕说话';
+  speaker.onStateChange = (isSpeaking) => {
+    if (!isSpeaking && !busy && !isRecordingActive()) {
+      setSurface('idle', getEffectiveIdleState() === 'disconnected' ? '未连电脑' : '轻触说话');
+    } else if (isSpeaking && !isRecordingActive()) {
+      setSurface('speaking', '播报中');
     }
   };
 
@@ -966,12 +1075,12 @@ async function init() {
     syncSettingsForm();
     renderSessionInspector();
     $('modal-settings').hidden = false;
-    void tts.speakNow('已打开设置');
+    void speaker.speakNow('已打开设置');
   });
 
   $('btn-close-settings').addEventListener('click', () => {
     $('modal-settings').hidden = true;
-    void tts.speakNow('已返回主界面');
+    void speaker.speakNow('已返回主界面');
   });
 
   $('cfg-tts-rate').addEventListener('input', (e) => {
@@ -979,8 +1088,14 @@ async function init() {
   });
 
   $('btn-test-tts').addEventListener('click', () => {
-    tts.setRate(Number($('cfg-tts-rate').value));
-    void tts.speakNow('你好，我是随身视觉助手，本地语音已就绪。');
+    speaker.configure({
+      mode: $('cfg-tts-mode').value,
+      voice: $('cfg-tts-voice').value,
+      vlmBaseUrl: $('cfg-vlm-url').value.trim(),
+      apiKey: $('cfg-vlm-key').value.trim(),
+      rate: Number($('cfg-tts-rate').value) || 1.1,
+    });
+    void speaker.speakNow('你好，我是同视随身视觉助手，很高兴陪你一起看世界。');
   });
 
   $('btn-test-bridge').addEventListener('click', async () => {
@@ -1001,7 +1116,11 @@ async function init() {
   $('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     config = {
-      theme: $('cfg-theme').value === 'light' ? 'light' : 'dark',
+      asrMode: $('cfg-asr-mode').value || 'cloud',
+      ttsMode: $('cfg-tts-mode').value || 'neural',
+      ttsVoice: $('cfg-tts-voice').value || 'Cherry',
+      textMode: $('cfg-text-mode').value || 'transcript',
+      reduceMotion: $('cfg-reduce-motion').checked,
       execMode: $('cfg-exec-mode').value,
       cameraSource: $('cfg-camera-source').value,
       bridgeUrl: $('cfg-bridge-url').value.trim(),
@@ -1009,7 +1128,7 @@ async function init() {
       vlmBaseUrl: $('cfg-vlm-url').value.trim(),
       vlmApiKey: $('cfg-vlm-key').value.trim(),
       vlmModel: $('cfg-vlm-model').value.trim() || 'qwen3.8-flash',
-      ttsRate: Number($('cfg-tts-rate').value) || 1.15,
+      ttsRate: Number($('cfg-tts-rate').value) || 1.1,
       guardSettings: $('cfg-guard-settings').checked,
       autoPhoneCameraFallback: $('cfg-auto-phone-fallback').checked,
     };
@@ -1017,7 +1136,7 @@ async function init() {
     syncSettingsForm();
     startBridgeHealthLoop();
     $('modal-settings').hidden = true;
-    void tts.speakNow('设置已保存，已返回主界面');
+    void speaker.speakNow('设置已保存，已返回主界面');
   });
 
   $('fallback-text-form').addEventListener('submit', (e) => {
@@ -1034,7 +1153,7 @@ async function init() {
     if (statEl) statEl.textContent = '正在执行后台 LLM 语义压缩…';
     const res = await triggerBackgroundCompaction(2);
     renderSessionInspector();
-    void tts.speakNow(
+    void speaker.speakNow(
       res.compacted
         ? `已完成记忆压缩，合并了${res.mergedCount}条历史记录`
         : '当前还没有需要压缩的溢出历史对话',
@@ -1044,20 +1163,20 @@ async function init() {
   $('btn-reset-session').addEventListener('click', async () => {
     await sessionStore.resetSession();
     renderSessionInspector();
-    void tts.speakNow('已开启新会话');
+    void speaker.speakNow('已开启新会话');
   });
 
   $('btn-reset-learned').addEventListener('click', async () => {
     userProfile = resetLearnedPreferences(userProfile);
     await persistProfile();
     renderSessionInspector();
-    void tts.speakNow('已重置习得偏好');
+    void speaker.speakNow('已重置习得偏好');
   });
 
   $('btn-clear-episodic').addEventListener('click', async () => {
     await episodicMemory.clearAll();
     renderSessionInspector();
-    void tts.speakNow('已清空本地情景记忆');
+    void speaker.speakNow('已清空本地情景记忆');
   });
 }
 

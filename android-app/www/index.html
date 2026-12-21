@@ -1,32 +1,51 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-text-mode="transcript" data-reduce-motion="false">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#080e17" />
   <title>First-Sight · 同视</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="app-body">
-  <!-- Ultra-minimal corner entry: ONLY one subtle Settings button -->
+  <!-- Single unobtrusive Settings entry -->
   <button id="btn-settings" class="corner-settings-btn" type="button" aria-label="打开设置">设置</button>
 
-  <!-- Pure monochrome full-screen tap surface -->
+  <!-- Entire screen is one voice-first touch button -->
   <main
     id="blind-surface"
-    class="blind-surface"
+    class="blind-surface state-idle"
     role="button"
     tabindex="0"
-    aria-label="点击屏幕任意位置开始说话或打断播报，双击慢速重读，长按唤醒环境观察"
+    aria-label="点击屏幕任意位置开始说话或打断播报，双击慢速重读，长按环视周围"
   >
-    <div id="conn-status" class="conn-status">
-      <span id="conn-dot" class="conn-dot" aria-hidden="true"></span>
-      <span id="conn-label">连接电脑三摄中…</span>
+    <div class="ring-stage" aria-hidden="true">
+      <div class="ring-aura"></div>
+      <svg class="ring-svg" viewBox="0 0 240 240" fill="none">
+        <!-- Subtle outer ambient halo ring -->
+        <circle class="ring-outer" cx="120" cy="120" r="108" stroke="currentColor" stroke-width="2" />
+        <!-- Primary state ring (solid / rotating arc / dashed / broken) -->
+        <circle class="ring-main" cx="120" cy="120" r="92" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" />
+      </svg>
+
+      <!-- Large Microphone Icon (default) -->
+      <svg class="center-icon icon-mic" viewBox="0 0 64 64" fill="none">
+        <rect x="23" y="10" width="18" height="28" rx="9" stroke="currentColor" stroke-width="3.6" />
+        <path d="M15 31C15 40.4 22.6 48 32 48C41.4 48 49 40.4 49 31" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" />
+        <path d="M32 48V56" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" />
+        <path d="M23 56H41" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" />
+      </svg>
+
+      <!-- Disconnected Icon (shown only when link is broken) -->
+      <svg class="center-icon icon-broken" viewBox="0 0 64 64" fill="none">
+        <path d="M24 40L18 46C14.7 49.3 14.7 54.7 18 58C21.3 61.3 26.7 61.3 30 58L36 52" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" transform="translate(0 -6)" />
+        <path d="M40 24L46 18C49.3 14.7 49.3 9.3 46 6C42.7 2.7 37.3 2.7 34 6L28 12" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" transform="translate(0 6)" />
+        <path d="M16 16L48 48" stroke="currentColor" stroke-width="3.8" stroke-linecap="round" />
+      </svg>
     </div>
 
-    <div id="blind-state" class="blind-state">轻触屏幕说话</div>
-    <div id="blind-sub" class="blind-sub" hidden></div>
-
+    <div id="blind-state" class="blind-state">轻触说话</div>
+    <div id="blind-conn-hint" class="blind-conn-hint" hidden></div>
     <div id="blind-question" class="blind-question" hidden></div>
     <div id="blind-text" class="blind-text" hidden></div>
     <div id="blind-watch-tag" class="blind-watch-tag" hidden></div>
@@ -36,32 +55,76 @@
   <div id="modal-settings" class="modal-backdrop" hidden>
     <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="设置与持久化会话">
       <div class="modal-head">
-        <h2>设置与持久化会话</h2>
+        <h2>设置与语音引擎</h2>
         <button id="btn-close-settings" class="btn-ghost" type="button">关闭</button>
       </div>
 
       <form id="settings-form" class="form-stack">
         <div class="field-group">
-          <label for="cfg-theme">单色界面外观</label>
-          <select id="cfg-theme">
-            <option value="dark">纯黑单色（默认，护眼高对比）</option>
-            <option value="light">纯白单色</option>
+          <label for="cfg-asr-mode">语音识别模型（ASR）</label>
+          <select id="cfg-asr-mode">
+            <option value="cloud">qwen3-asr-flash 专用云端模型（推荐：抗高语速/口音/免谷歌）</option>
+            <option value="device">安卓系统本机语音识别（无 API 时兜底）</option>
           </select>
         </div>
 
         <div class="field-group">
+          <label for="cfg-tts-mode">语音播报引擎（TTS）</label>
+          <select id="cfg-tts-mode">
+            <option value="neural">qwen3-tts-flash 拟人自然音色（推荐，类似豆包）</option>
+            <option value="native">安卓系统本机 TTS（离线零流量）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-tts-voice">拟人音色选择（qwen3-tts-flash）</label>
+          <select id="cfg-tts-voice">
+            <option value="Cherry">芊悦（Cherry · 阳光亲切女声，类似豆包）</option>
+            <option value="Serena">苏瑶（Serena · 温柔知性女声）</option>
+            <option value="Chelsie">千雪（Chelsie · 清甜自然女声）</option>
+            <option value="Ethan">晨煦（Ethan · 温暖稳重男声）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-tts-rate">播报语速：<span id="tts-rate-val">1.10</span>x</label>
+          <div class="inline-row">
+            <input id="cfg-tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="1.10" />
+            <button id="btn-test-tts" class="btn-secondary" type="button">试听</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-text-mode">主屏文字显示</label>
+          <select id="cfg-text-mode">
+            <option value="transcript">状态词 + 问答文字（方便低视力与演示）</option>
+            <option value="minimal">仅极简状态词（聆听中 / 思考中 / 播报中）</option>
+            <option value="none">关闭全部文字（纯色块与圆环无眼模式）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label class="toggle-row">
+            <input id="cfg-reduce-motion" type="checkbox" />
+            <span>关闭动态效果（静态高对比圆环，避免光敏闪烁）</span>
+          </label>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="field-group">
           <label for="cfg-exec-mode">推理架构</label>
           <select id="cfg-exec-mode">
-            <option value="phone-direct">手机直连（推荐：VLM 自主调用 Skill + 持久化 Session + 本地 TTS）</option>
-            <option value="pc-proxy">兼容旧模式（经电脑代理大模型，播报仍用手机本地语音）</option>
+            <option value="phone-direct">手机直连（推荐：VLM 自主选 Skill + 持久化 Session）</option>
+            <option value="pc-proxy">兼容旧模式（经电脑代理大模型）</option>
           </select>
         </div>
 
         <div class="field-group">
           <label for="cfg-camera-source">默认画面来源</label>
           <select id="cfg-camera-source">
-            <option value="pc-bridge">电脑三摄帽桥接（收不到图时自动无图降级继续运行）</option>
-            <option value="phone-camera">手机自带摄像头（完全脱离电脑独立运行）</option>
+            <option value="pc-bridge">电脑三摄帽桥接（无图自动降级继续运行）</option>
+            <option value="phone-camera">手机自带摄像头（脱离电脑独立运行）</option>
           </select>
         </div>
 
@@ -80,26 +143,18 @@
         </div>
 
         <div class="field-group">
-          <label for="cfg-vlm-url">大模型 API Base URL（OpenAI 兼容，支持 Function Calling）</label>
+          <label for="cfg-vlm-url">百炼 / OpenAI 兼容 API Base URL</label>
           <input id="cfg-vlm-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
         </div>
 
         <div class="field-group">
-          <label for="cfg-vlm-key">大模型 API Key（仅存本机）</label>
+          <label for="cfg-vlm-key">API Key（共用于对话、专用 ASR 与拟人 TTS，仅存本机）</label>
           <input id="cfg-vlm-key" type="password" placeholder="sk-..." autocomplete="off" />
         </div>
 
         <div class="field-group">
-          <label for="cfg-vlm-model">模型名称</label>
+          <label for="cfg-vlm-model">视觉对话模型名称</label>
           <input id="cfg-vlm-model" type="text" placeholder="qwen3.8-flash" />
-        </div>
-
-        <div class="field-group">
-          <label for="cfg-tts-rate">本机语音语速：<span id="tts-rate-val">1.15</span>x</label>
-          <div class="inline-row">
-            <input id="cfg-tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="1.15" />
-            <button id="btn-test-tts" class="btn-secondary" type="button">试听</button>
-          </div>
         </div>
 
         <div class="field-group">
@@ -133,9 +188,9 @@
 
       <hr class="divider" />
 
-      <!-- Persistent Session & Local Episodic Memory Inspector -->
+      <!-- Persistent Session & Semantic Compaction Inspector -->
       <div class="field-group">
-        <label>持久化 Session 与本地情景记忆（重启不丢失）</label>
+        <label>持久化 Session 与后台语义压缩（重启不丢失）</label>
         <div id="session-stats-line" class="field-hint">加载中…</div>
         <div id="learned-prefs-box" class="mini-list"></div>
         <div id="session-entries-box" class="mini-list"></div>
