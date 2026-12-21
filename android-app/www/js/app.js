@@ -843,6 +843,21 @@ async function executeUserUtterance(rawText) {
       return;
     }
 
+    // High-threshold pure-text auto memory match (<1ms): automatically surface relevant
+    // explicitly-pinned memories even if the VLM wouldn't think to call recall_memory.
+    const autoMem = episodicMemory.matchAutoMemoryByText(text, {
+      threshold: 0.62,
+      maxResults: 2,
+      onlyPinned: true,
+    });
+    if (autoMem.matched) {
+      fsLog('MEMORY', {
+        action: 'auto_text_match',
+        topScore: autoMem.topScore,
+        hits: autoMem.episodes.map((e) => ({ scene: e.sceneTag, score: e.score, reasons: e.reasons })),
+      });
+    }
+
     let firstSpoken = false;
     const result = await runAgentTurn({
       userText: text,
@@ -852,6 +867,7 @@ async function executeUserUtterance(rawText) {
       userProfile,
       sessionStore,
       bridgeStatusSummary: getBridgeStatusSummaryForPrompt(),
+      autoMemoryContext: autoMem.matched ? autoMem.contextText : '',
       skillExecutor: executeVlmSkill,
       signal: currentAbort.signal,
       onSkillStart: (_name, displayName) => {
@@ -1156,6 +1172,9 @@ async function init() {
     },
     compactNow() {
       return triggerBackgroundCompaction(2);
+    },
+    testMemoryMatch(query, threshold = 0.62) {
+      return episodicMemory.matchAutoMemoryByText(query, { threshold, maxResults: 3, onlyPinned: true });
     },
   };
 

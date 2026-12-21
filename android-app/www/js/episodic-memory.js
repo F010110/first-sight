@@ -48,6 +48,114 @@ export function formatRelativeAge(tsMs, nowMs = Date.now()) {
   return `${diffDay}天前`;
 }
 
+export function splitEntityTerms(raw) {
+  return String(raw || '')
+    .split(/[、，,;/\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+}
+
+const MATCH_STOPWORDS = /(?:请问|帮我|帮忙|麻烦|看看|看一下|看下|告诉我|说一下|一下|现在|这里|那里|这个|那个|这些|那些|我的|你的|有没有|是什么|有什么|在哪儿|在哪里|在哪|哪儿|哪些|什么|怎么样|是不是|可以|吗|呢|啊|吧|呀|的|了|着|过)/g;
+
+function normalizeTextForMatch(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s，。！？、；：""''（）()【】\[\],.!?;:'"\-_]/g, '')
+    .replace(MATCH_STOPWORDS, '');
+}
+
+function extractBigrams(normText) {
+  const set = new Set();
+  if (!normText) return set;
+  if (normText.length === 1) {
+    set.add(normText);
+    return set;
+  }
+  for (let i = 0; i < normText.length - 1; i++) {
+    set.add(normText.slice(i, i + 2));
+  }
+  return set;
+}
+
+/**
+ * Compute deterministic [0..1] text similarity between a user utterance and one stored memory.
+ * Combines atomic entity hits, scene tag hits, and stopword-stripped Chinese bigram recall.
+ */
+export function computeTextMemorySimilarity(query, episode) {
+  const rawQ = String(query || '').trim().toLowerCase();
+  const normQ = normalizeTextForMatch(rawQ);
+  if (!normQ || normQ.length < 2) return { score: 0, reasons: [] };
+
+  let bestScore = 0;
+  const reasons = [];
+
+  // 1. Atomic entity exact/substring hit (highest precision signal)
+  const atomicEntities = [];
+  for (const ent of episode.entities || []) {
+    for (const part of splitEntityTerms(ent)) {
+      atomicEntities.push(part.toLowerCase());
+    }
+  }
+  for (const ent of new Set(atomicEntities)) {
+    if (ent.length < 2) continue;
+    if (rawQ.includes(ent) || normQ.includes(ent)) {
+      const s = ent.length >= 3 ? 0.92 : 0.82;
+      if (s > bestScore) bestScore = s;
+      reasons.push(`entity:${ent}`);
+    } else if (ent.length >= 3) {
+      // Partial overlap on compound entity (e.g. query "小风扇" vs entity "白色小风扇")
+      const entBigrams = extractBigrams(ent);
+      const qBigrams = extractBigrams(normQ);
+      let hits = 0;
+      for (const bg of entBigrams) if (qBigrams.has(bg)) hits += 1;
+      const ratio = entBigrams.size > 0 ? hits / Math.min(entBigrams.size, Math.max(1, qBigrams.size)) : 0;
+      if (hits >= 2 && ratio >= 0.5) {
+        const s = Math.min(0.88, 0.65 + ratio * 0.25);
+        if (s > bestScore) bestScore = s;
+        reasons.push(`entity_part:${ent}`);
+      }
+    }
+  }
+
+  // 2. Scene tag hit (e.g. "宿舍书桌旁" / "书桌")
+  const scene = String(episode.sceneTag || '').trim().toLowerCase();
+  if (scene.length >= 2) {
+    if (rawQ.includes(scene) || normQ.includes(scene)) {
+      bestScore = Math.max(bestScore, 0.85);
+      reasons.push(`scene:${scene}`);
+    } else {
+      const scBigrams = extractBigrams(scene);
+      const qBigrams = extractBigrams(normQ);
+      let scHits = 0;
+      for (const bg of scBigrams) if (qBigrams.has(bg)) scHits += 1;
+      const scRatio = scBigrams.size > 0 ? scHits / scBigrams.size : 0;
+      if (scHits >= 1 && scRatio >= 0.45 && normQ.length >= 3) {
+        bestScore = Math.max(bestScore, Math.min(0.78, 0.55 + scRatio * 0.3));
+        reasons.push(`scene_part:${scene}`);
+      }
+    }
+  }
+
+  // 3. Stopword-stripped bigram overlap against memory summary + scene
+  const targetNorm = normalizeTextForMatch(`${episode.sceneTag || ''} ${(episode.entities || []).join(' ')} ${episode.summary || ''}`);
+  const qBigrams = extractBigrams(normQ);
+  const tBigrams = extractBigrams(targetNorm);
+  if (qBigrams.size >= 2 && tBigrams.size >= 2) {
+    let overlap = 0;
+    for (const bg of qBigrams) {
+      if (tBigrams.has(bg)) overlap += 1;
+    }
+    const queryCoverage = overlap / qBigrams.size;
+    if (overlap >= 2 && queryCoverage >= 0.45) {
+      const s = Math.min(0.84, 0.42 + queryCoverage * 0.45);
+      if (s > bestScore) bestScore = s;
+      reasons.push(`bigram:${overlap}/${qBigrams.size}`);
+    }
+  }
+
+  return { score: Number(bestScore.toFixed(3)), reasons };
+}
+
 export function extractSceneAndEntities(text, customEntities = [], customScenes = []) {
   const src = String(text || '');
   const scenesPool = [...new Set([...customScenes, ...KNOWN_SCENES])].sort((a, b) => b.length - a.length);
@@ -343,7 +451,8 @@ export class PersistentEpisodicMemory {
    */
   async pinMemory({ sceneTag = '', entityName = '', description = '', frames = [], nowMs = Date.now() }) {
     const cleanScene = String(sceneTag || '').trim().slice(0, 24);
-    const cleanEntity = String(entityName || '').trim().slice(0, 24);
+    const cleanEntity = String(entityName || '').trim().slice(0, 48);
+    const splitEntities = splitEntityTerms(cleanEntity);
     const summary =
       description ||
       (cleanEntity && cleanScene
@@ -357,7 +466,7 @@ export class PersistentEpisodicMemory {
       summary,
       frames,
       sceneTag: cleanScene,
-      entities: cleanEntity ? [cleanEntity] : [],
+      entities: splitEntities.length ? splitEntities : (cleanEntity ? [cleanEntity] : []),
       pinned: true,
       source: 'user_pin',
       nowMs,
@@ -479,6 +588,61 @@ export class PersistentEpisodicMemory {
       entityProfiles: matchedProfiles,
       contextText: lines.length ? `【手机本地持久化情景记忆（历史记录，非当前实时画面）】\n${lines.join('\n')}` : '',
       refFrame,
+    };
+  }
+
+  /**
+   * High-threshold pure-text automatic memory matching (<1ms on-device, zero extra API cost).
+   * Automatically surfaces relevant explicitly-saved (pinned) memories even when the VLM
+   * doesn't think to call `recall_memory`, while staying completely silent on unrelated chat.
+   */
+  matchAutoMemoryByText(query, { threshold = 0.62, maxResults = 2, onlyPinned = true, nowMs = Date.now() } = {}) {
+    const q = String(query || '').trim();
+    if (!q || this.episodes.length === 0) {
+      return { matched: false, topScore: 0, episodes: [], contextText: '' };
+    }
+
+    const pool = onlyPinned ? this.episodes.filter((e) => e.pinned) : this.episodes;
+    if (pool.length === 0) {
+      return { matched: false, topScore: 0, episodes: [], contextText: '' };
+    }
+
+    const hits = [];
+    for (const ep of pool) {
+      const { score, reasons } = computeTextMemorySimilarity(q, ep);
+      if (score >= threshold) {
+        hits.push({ ep, score, reasons });
+      }
+    }
+
+    if (hits.length === 0) {
+      return { matched: false, topScore: 0, episodes: [], contextText: '' };
+    }
+
+    hits.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.ep.timestamp - a.ep.timestamp));
+    const top = hits.slice(0, maxResults);
+    const topScore = top[0].score;
+    const lines = top.map(({ ep, score }) => {
+      const age = formatRelativeAge(ep.timestamp, nowMs);
+      const sc = ep.sceneTag ? `场景:${ep.sceneTag} | ` : '';
+      return `- [${sc}${age} | 文本相似度 ${Math.round(score * 100)}%] ${ep.summary}`;
+    });
+
+    return {
+      matched: true,
+      topScore,
+      episodes: top.map(({ ep, score, reasons }) => ({
+        id: ep.id,
+        sceneTag: ep.sceneTag,
+        summary: ep.summary,
+        score,
+        reasons,
+      })),
+      contextText: [
+        '【本地持久化记忆自动高相似度命中（历史记录，非当前实时画面）】',
+        ...lines,
+        '（提示：若此记忆与用户问题直接相关请自然利用并说明所属场景；如涉及当前实时状态或方位，请仍按需调用相机以实时画面核对，切勿把过期方位当作当前实时方位。）',
+      ].join('\n'),
     };
   }
 

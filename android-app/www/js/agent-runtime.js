@@ -216,19 +216,21 @@ export async function runAgentTurn({
   userProfile,
   sessionStore,
   bridgeStatusSummary = '',
+  autoMemoryContext = '',
   skillExecutor,
   onSkillStart,
   onDelta,
   onSentence,
   signal,
-  maxSteps = 3,
+  maxSteps = 4,
   fetchImpl = fetch,
 }) {
   const activeSkillHint = sessionStore.getLastSkillUsed() || 'followup_qa';
   const systemBase = buildPersonalizedSystemPrompt(BASE_SYSTEM_PROMPT, userProfile, activeSkillHint);
-  const systemPrompt = bridgeStatusSummary
-    ? `${systemBase}\n\n【当前设备连接状态】${bridgeStatusSummary}`
-    : systemBase;
+  const systemParts = [systemBase];
+  if (bridgeStatusSummary) systemParts.push(`【当前设备连接状态】${bridgeStatusSummary}`);
+  if (autoMemoryContext) systemParts.push(autoMemoryContext);
+  const systemPrompt = systemParts.join('\n\n');
 
   const historyMsgs = sessionStore.buildHistoryMessages();
   const messages = [
