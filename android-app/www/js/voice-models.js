@@ -9,6 +9,8 @@
  *    - Instant barge-in cancellation + playback rate support + graceful native TTS fallback
  */
 
+import { fsError, fsLog, sanitizeVlmBaseUrl } from './debug-log.js';
+
 export const NEURAL_TTS_VOICES = [
   { id: 'Cherry', label: '芊悦（Cherry · 阳光亲切女声，类似豆包）' },
   { id: 'Serena', label: '苏瑶（Serena · 温柔知性女声）' },
@@ -111,12 +113,15 @@ export async function transcribeWithQwenAsr({
   asrModel = 'qwen3-asr-flash',
   fetchImpl = fetch,
 }) {
-  const base = String(vlmBaseUrl || '').trim().replace(/\/+$/, '');
+  const base = sanitizeVlmBaseUrl(vlmBaseUrl);
   if (!base || !apiKey) throw new Error('请先在设置中填写 API Key');
   const b64 = wavBase64 ? String(wavBase64).trim() : (wavBytes && wavBytes.length > 44 ? uint8ToBase64(wavBytes) : '');
   if (!b64) throw new Error('未采集到有效声音');
 
-  const res = await fetchImpl(`${base}/chat/completions`, {
+  const reqUrl = `${base}/chat/completions`;
+  const t0 = performance.now();
+  fsLog('ASR', { action: 'request', url: reqUrl, model: asrModel || 'qwen3-asr-flash', b64Len: b64.length });
+  const res = await fetchImpl(reqUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey.trim()}`,
@@ -143,10 +148,13 @@ export async function transcribeWithQwenAsr({
 
   if (!res.ok) {
     const raw = await res.text().catch(() => '');
+    fsError('ASR', { status: res.status, url: reqUrl, ms: Math.round(performance.now() - t0), body: raw.slice(0, 120) });
     throw new Error(`语音识别模型请求失败 (HTTP ${res.status}): ${raw.slice(0, 120)}`);
   }
   const data = await res.json();
-  return String(data?.choices?.[0]?.message?.content || '').trim();
+  const transcript = String(data?.choices?.[0]?.message?.content || '').trim();
+  fsLog('ASR', { action: 'done', ms: Math.round(performance.now() - t0), transcript });
+  return transcript;
 }
 
 function getNativeAudioPlugin() {
@@ -410,7 +418,9 @@ export async function synthesizeQwenTtsUrl({
   const origin = deriveDashScopeOrigin(vlmBaseUrl);
   if (!apiKey || !text) throw new Error('missing_tts_params');
 
-  const res = await fetchImpl(`${origin}/api/v1/services/aigc/multimodal-generation/generation`, {
+  const reqUrl = `${origin}/api/v1/services/aigc/multimodal-generation/generation`;
+  const t0 = performance.now();
+  const res = await fetchImpl(reqUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey.trim()}`,
@@ -428,10 +438,12 @@ export async function synthesizeQwenTtsUrl({
   });
 
   if (!res.ok) {
+    fsError('TTS', { status: res.status, url: reqUrl, ms: Math.round(performance.now() - t0) });
     throw new Error(`TTS HTTP ${res.status}`);
   }
   const data = await res.json();
   const audio = data?.output?.audio;
+  fsLog('TTS', { action: 'synth_ok', voice: voice || 'Cherry', ms: Math.round(performance.now() - t0), chars: text.length });
   if (audio?.url) return audio.url;
   if (audio?.data) return `data:audio/wav;base64,${audio.data}`;
   throw new Error('TTS response missing audio');

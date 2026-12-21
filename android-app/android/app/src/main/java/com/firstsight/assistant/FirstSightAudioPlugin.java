@@ -6,6 +6,7 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.util.Base64;
+import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -162,6 +163,7 @@ public class FirstSightAudioPlugin extends Plugin {
                 }
             }, "FirstSightAudioRecord");
             this.recordThread.start();
+            Log.i("FirstSightAudio", "startRecording ok sampleRate=" + SAMPLE_RATE);
 
             JSObject ret = new JSObject();
             ret.put("started", true);
@@ -226,6 +228,7 @@ public class FirstSightAudioPlugin extends Plugin {
 
         byte[] wav = wrapPcmAsWav16k(pcm);
         String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+        Log.i("FirstSightAudio", "stopRecording ok durationMs=" + durationMs + " wavBytes=" + wav.length);
         JSObject ret = new JSObject();
         ret.put("wavBase64", b64);
         ret.put("durationMs", durationMs);
@@ -236,6 +239,7 @@ public class FirstSightAudioPlugin extends Plugin {
     @PluginMethod
     public void cancelRecording(PluginCall call) {
         stopAndCollectPcm();
+        Log.i("FirstSightAudio", "cancelRecording");
         JSObject ret = new JSObject();
         ret.put("cancelled", true);
         call.resolve(ret);

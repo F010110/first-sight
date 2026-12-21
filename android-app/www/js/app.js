@@ -1,4 +1,5 @@
 import { runAgentTurn, runBackgroundSessionCompaction } from './agent-runtime.js';
+import { fsError, fsLog, getFsLogs, sanitizeVlmBaseUrl } from './debug-log.js';
 import {
   BRIDGE_STATES,
   BridgeHealthMonitor,
@@ -1050,10 +1051,74 @@ function bindGuardedButton(btnEl, onOpen) {
 
 async function init() {
   config = await loadSettingJson(CONFIG_KEY, DEFAULT_CONFIG);
+  if (config.vlmBaseUrl) {
+    const cleaned = sanitizeVlmBaseUrl(config.vlmBaseUrl);
+    if (cleaned !== config.vlmBaseUrl) {
+      config.vlmBaseUrl = cleaned;
+      await saveSettingJson(CONFIG_KEY, config);
+      fsLog('CONFIG', { action: 'auto_sanitized_url', url: cleaned });
+    }
+  }
   userProfile = normalizeProfile(await loadSettingJson(PROFILE_STORAGE_KEY, DEFAULT_PROFILE));
   await Promise.all([sessionStore.init(), episodicMemory.init()]);
   syncSettingsForm();
   startBridgeHealthLoop();
+  fsLog('INIT', {
+    asrMode: config.asrMode,
+    asrEndMode: config.asrEndMode,
+    ttsMode: config.ttsMode,
+    ttsVoice: config.ttsVoice,
+    vlmBaseUrl: config.vlmBaseUrl,
+    vlmModel: config.vlmModel,
+    hasApiKey: Boolean(config.vlmApiKey),
+    hasNativeAudio: Boolean(window?.Capacitor?.Plugins?.FirstSightAudio),
+  });
+
+  // Expose structured DevTools debug handle (accessible via `adb forward` + WebView DevTools; never exposes raw API key)
+  window.__FS_DEBUG__ = {
+    getState() {
+      return {
+        uiState,
+        busy,
+        startingRecording,
+        recordingActive: isRecordingActive(),
+        usingNativeAudio: Boolean(cloudRecorder.usingNative),
+        hasNativeAudioPlugin: Boolean(window?.Capacitor?.Plugins?.FirstSightAudio),
+        speaking: speaker.speaking,
+        bridgeState: bridgeMonitor.state,
+        config: {
+          ...config,
+          vlmApiKey: config.vlmApiKey ? `***(${config.vlmApiKey.length} chars)` : '',
+        },
+        sessionStats: sessionStore.getStats(),
+        episodicStats: episodicMemory.getStats(),
+        recentLogs: getFsLogs(40),
+      };
+    },
+    getLogs(limit = 80) {
+      return getFsLogs(limit);
+    },
+    ask(text) {
+      fsLog('DEBUG', { action: 'ask', text });
+      return executeUserUtterance(text);
+    },
+    triggerVoice() {
+      fsLog('DEBUG', { action: 'triggerVoice' });
+      return handleVoiceTrigger();
+    },
+    async setConfig(partial = {}) {
+      config = { ...config, ...partial };
+      if (config.vlmBaseUrl) config.vlmBaseUrl = sanitizeVlmBaseUrl(config.vlmBaseUrl);
+      await saveSettingJson(CONFIG_KEY, config);
+      syncSettingsForm();
+      startBridgeHealthLoop();
+      fsLog('DEBUG', { action: 'setConfig', keys: Object.keys(partial) });
+      return this.getState().config;
+    },
+    compactNow() {
+      return triggerBackgroundCompaction(2);
+    },
+  };
 
   speaker.onStateChange = (isSpeaking) => {
     if (!isSpeaking && !busy && !isRecordingActive()) {
@@ -1120,7 +1185,7 @@ async function init() {
       cameraSource: $('cfg-camera-source').value,
       bridgeUrl: $('cfg-bridge-url').value.trim(),
       bridgeToken: $('cfg-bridge-token').value.trim() || 'hjl',
-      vlmBaseUrl: $('cfg-vlm-url').value.trim(),
+      vlmBaseUrl: sanitizeVlmBaseUrl($('cfg-vlm-url').value),
       vlmApiKey: $('cfg-vlm-key').value.trim(),
       vlmModel: $('cfg-vlm-model').value.trim() || 'qwen3.8-flash',
       ttsRate: Number($('cfg-tts-rate').value) || 1.1,
@@ -1131,6 +1196,8 @@ async function init() {
     syncSettingsForm();
     startBridgeHealthLoop();
     $('modal-settings').hidden = true;
+    setSurface('idle', getEffectiveIdleState() === 'disconnected' ? '未连电脑' : '轻触说话', '', '');
+    fsLog('CONFIG', { action: 'saved', vlmBaseUrl: config.vlmBaseUrl, vlmModel: config.vlmModel, asrEndMode: config.asrEndMode });
     void speaker.speakNow('设置已保存，已返回主界面');
   });
 

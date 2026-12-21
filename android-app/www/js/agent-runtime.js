@@ -9,12 +9,13 @@
  *    and streams the final spoken reply sentence-by-sentence directly to Android native TTS.
  * 4. Persists the completed turn and captured visual episodes back into IndexedDB across restarts.
  */
+import { fsError, fsLog, sanitizeVlmBaseUrl } from './debug-log.js';
 import { buildPersonalizedSystemPrompt } from './personalization.js';
 import { BASE_SYSTEM_PROMPT, SKILL_DISPLAY_NAMES, SKILL_TOOL_SCHEMAS } from './skills.js';
 import { cleanSpokenText } from './vlm-client.js';
 
 function normalizeBaseUrl(url) {
-  return String(url || '').trim().replace(/\/+$/, '');
+  return sanitizeVlmBaseUrl(url);
 }
 
 const DIRECTION_LABELS = {
@@ -57,7 +58,9 @@ async function callChatStreamOnce({
   }
 
   const startedAt = performance.now();
-  const res = await fetchImpl(`${base}/chat/completions`, {
+  const reqUrl = `${base}/chat/completions`;
+  fsLog('VLM', { action: 'request', url: reqUrl, model: bodyObj.model, msgs: messages.length, tools: bodyObj.tools?.length || 0 });
+  const res = await fetchImpl(reqUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey.trim()}`,
@@ -69,6 +72,7 @@ async function callChatStreamOnce({
 
   if (!res.ok) {
     const raw = await res.text().catch(() => '');
+    fsError('VLM', { status: res.status, url: reqUrl, ms: Math.round(performance.now() - startedAt), body: raw.slice(0, 160) });
     const err = new Error(`大模型请求失败 (HTTP ${res.status}): ${raw.slice(0, 160)}`);
     err.httpStatus = res.status;
     err.rawBody = raw;
@@ -296,6 +300,7 @@ export async function runAgentTurn({
       } catch {
         args = {};
       }
+      fsLog('SKILL', { name, args });
 
       const execRes = await skillExecutor(name, args);
       if (execRes?.liveFrames?.length) {
