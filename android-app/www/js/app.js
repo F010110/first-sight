@@ -1063,14 +1063,6 @@ async function init() {
 
   bindBlindGestures($('blind-surface'));
 
-  window.addEventListener('first-sight-volume-trigger', () => {
-    void handleVoiceTrigger();
-  });
-  window.addEventListener('first-sight-quick-scan', () => {
-    playQuickScanCue();
-    void executeUserUtterance('帮我环视一下周围有什么');
-  });
-
   bindGuardedButton($('btn-settings'), () => {
     syncSettingsForm();
     renderSessionInspector();
