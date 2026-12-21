@@ -1,221 +1,72 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark_hc" data-scale="large" data-preset="low_vision_hc">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#070a10" />
-  <title>First-Sight 同视 · 随身视觉助手</title>
+  <meta name="theme-color" content="#000000" />
+  <title>First-Sight · 同视</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="app-body">
-  <header class="top-bar" aria-label="状态与功能栏">
-    <div id="conn-pill" class="status-pill">
-      <span class="dot" aria-hidden="true"></span>
-      <span id="conn-label">手机直连</span>
-    </div>
-    <div class="top-actions">
-      <button id="btn-profile" class="top-btn top-btn-accent" type="button" aria-label="用户个性化偏好">偏好</button>
-      <button id="btn-memory" class="top-btn" type="button" aria-label="空间记忆预览">记忆</button>
-      <button id="btn-settings" class="top-btn" type="button" aria-label="连接与系统设置">设置</button>
-    </div>
-  </header>
+  <!-- Ultra-minimal corner entry: ONLY one subtle Settings button -->
+  <button id="btn-settings" class="corner-settings-btn" type="button" aria-label="打开设置">设置</button>
 
-  <div class="profile-strip" id="profile-strip" role="button" tabindex="0" aria-label="当前个性化偏好，点击调整">
-    <span class="profile-strip-icon" aria-hidden="true">✦</span>
-    <div id="profile-tags" class="profile-tags"></div>
-  </div>
-
-  <div class="bridge-banner" id="bridge-banner" hidden>
-    <span id="bridge-banner-text">当前未收到电脑摄像头图片，仍可正常语音对话或查询记忆</span>
-    <button id="btn-banner-phone-cam" class="banner-btn" type="button">用手机看</button>
-  </div>
-
+  <!-- Pure monochrome full-screen tap surface -->
   <main
     id="blind-surface"
     class="blind-surface"
     role="button"
     tabindex="0"
-    aria-label="单击说话或打断播报，双击重读上一条，长按一键环视周围"
+    aria-label="点击屏幕任意位置开始说话或打断播报，双击慢速重读，长按唤醒环境观察"
   >
-    <div class="orb-stage" aria-hidden="true">
-      <div class="orb-ring orb-ring-outer"></div>
-      <div class="orb-ring orb-ring-mid"></div>
-      <div class="orb-core">
-        <svg class="orb-icon" viewBox="0 0 48 48" fill="none">
-          <path d="M24 8C15.5 8 8.6 14.3 5 24C8.6 33.7 15.5 40 24 40C32.5 40 39.4 33.7 43 24C39.4 14.3 32.5 8 24 8Z" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-          <circle cx="24" cy="24" r="7.5" stroke="currentColor" stroke-width="2.6" />
-          <circle cx="24" cy="24" r="3" fill="currentColor" />
-        </svg>
-      </div>
+    <div id="conn-status" class="conn-status">
+      <span id="conn-dot" class="conn-dot" aria-hidden="true"></span>
+      <span id="conn-label">连接电脑三摄中…</span>
     </div>
 
     <div id="blind-state" class="blind-state">轻触屏幕说话</div>
-    <div id="blind-latency" class="blind-latency" hidden></div>
+    <div id="blind-sub" class="blind-sub" hidden></div>
 
-    <section class="response-card" aria-live="polite">
-      <div id="blind-question" class="blind-question" hidden></div>
-      <div id="blind-text" class="blind-text">单击任意处开口提问 · 双击慢速重读 · 长按一键三摄环视</div>
-    </section>
-
+    <div id="blind-question" class="blind-question" hidden></div>
+    <div id="blind-text" class="blind-text" hidden></div>
     <div id="blind-watch-tag" class="blind-watch-tag" hidden></div>
   </main>
 
-  <nav class="quick-skills" id="quick-skills" aria-label="低视力快捷技能">
-    <button id="btn-skill-scan" class="skill-chip" type="button">
-      <span class="skill-chip-badge">360°</span>
-      <span>全景环视</span>
-    </button>
-    <button id="btn-skill-ocr" class="skill-chip" type="button">
-      <span class="skill-chip-badge">字</span>
-      <span>读字辨药</span>
-    </button>
-    <button id="btn-skill-repeat" class="skill-chip" type="button">
-      <span class="skill-chip-badge">0.85x</span>
-      <span>慢速重读</span>
-    </button>
-  </nav>
-
-  <footer class="bottom-hint" id="bottom-hint">
-    <span>单击/音量- 说话</span>
-    <span class="sep">·</span>
-    <span>双击 慢读</span>
-    <span class="sep">·</span>
-    <span>长按/音量+ 环视</span>
-  </footer>
-
-  <!-- User Personalization Modal (Zero depth-camera dependency!) -->
-  <div id="modal-profile" class="modal-backdrop" hidden>
-    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="用户个性化偏好">
-      <div class="modal-head">
-        <div>
-          <h2>个性化偏好与无障碍画像</h2>
-          <p class="modal-sub">支持语音随时修改（如“改用钟表方向”“记住我的水杯是蓝色的”）</p>
-        </div>
-        <button id="btn-close-profile" class="btn-ghost" type="button">关闭</button>
-      </div>
-
-      <form id="profile-form" class="form-stack">
-        <div class="field-group">
-          <label>一键视力与交互模式预设</label>
-          <div class="preset-grid" id="preset-grid">
-            <button type="button" class="preset-card" data-preset-btn="blind_minimal">
-              <strong>全盲无眼</strong>
-              <span>极简光环 · 钟表方位 · 强震动 · 防误触</span>
-            </button>
-            <button type="button" class="preset-card" data-preset-btn="low_vision_hc">
-              <strong>低视力高对比</strong>
-              <span>WCAG AAA 大字 · 快捷技能栏 · 防眩光</span>
-            </button>
-            <button type="button" class="preset-card" data-preset-btn="demo_assist">
-              <strong>亲友/演示模式</strong>
-              <span>完整信息层 · 延迟与记忆可视化</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="field-group">
-            <label for="prof-theme">界面对比主题</label>
-            <select id="prof-theme">
-              <option value="dark_hc">深邃墨黑（防眩光 AAA）</option>
-              <option value="light_hc">暖白高对比（户外强光）</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label for="prof-text-scale">文字大小</label>
-            <select id="prof-text-scale">
-              <option value="normal">标准字号</option>
-              <option value="large">大号（低视力推荐）</option>
-              <option value="xlarge">特大号（超清可读）</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="field-group">
-            <label for="prof-direction">方位播报习惯</label>
-            <select id="prof-direction">
-              <option value="clock">钟表方向（12点/2点/9点）</option>
-              <option value="relative">左右前方位（正前/左/右）</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label for="prof-verbosity">回答详略程度</label>
-            <select id="prof-verbosity">
-              <option value="concise">极简快报（1–2句）</option>
-              <option value="balanced">标准均衡（2–3句）</option>
-              <option value="detailed">细致描述（含颜色细节）</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="field-group">
-            <label for="prof-name">专属称呼（选填）</label>
-            <input id="prof-name" type="text" placeholder="如：林叔 / 小王" maxlength="16" />
-          </div>
-          <div class="field-group">
-            <label for="prof-haptic">触觉震动反馈</label>
-            <select id="prof-haptic">
-              <option value="strong">强震动（无眼盲操推荐）</option>
-              <option value="normal">标准震动</option>
-              <option value="off">关闭震动</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="field-group">
-          <label class="toggle-row">
-            <input id="prof-safety" type="checkbox" />
-            <span>优先提醒潜在障碍与热饮/台阶风险（安全辅助）</span>
-          </label>
-        </div>
-
-        <div class="form-actions">
-          <button class="btn-primary" type="submit">保存个性化画像</button>
-        </div>
-      </form>
-
-      <hr class="divider" />
-
-      <div class="field-group">
-        <label for="prof-note-input">个人常找物品与用药/生活备注（自动融入问答与辨药）</label>
-        <form id="prof-note-form" class="inline-row">
-          <input id="prof-note-input" type="text" placeholder="如：常用蓝色保温杯 / 青霉素过敏 / 降压药白盒蓝字" maxlength="60" />
-          <button class="btn-secondary" type="submit">添加</button>
-        </form>
-        <div id="prof-notes-list" class="notes-list"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Settings Modal -->
+  <!-- Unified Settings & Persistent Session Drawer -->
   <div id="modal-settings" class="modal-backdrop" hidden>
-    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="连接与系统设置">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="设置与持久化会话">
       <div class="modal-head">
-        <h2>连接与语音设置</h2>
+        <h2>设置与持久化会话</h2>
         <button id="btn-close-settings" class="btn-ghost" type="button">关闭</button>
       </div>
 
       <form id="settings-form" class="form-stack">
         <div class="field-group">
-          <label for="cfg-exec-mode">推理与语音架构</label>
+          <label for="cfg-theme">单色界面外观</label>
+          <select id="cfg-theme">
+            <option value="dark">纯黑单色（默认，护眼高对比）</option>
+            <option value="light">纯白单色</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="cfg-exec-mode">推理架构</label>
           <select id="cfg-exec-mode">
-            <option value="phone-direct">手机直连（推荐：本地零延迟语音 + 直连大模型，电脑仅传图）</option>
+            <option value="phone-direct">手机直连（推荐：VLM 自主调用 Skill + 持久化 Session + 本地 TTS）</option>
             <option value="pc-proxy">兼容旧模式（经电脑代理大模型，播报仍用手机本地语音）</option>
           </select>
         </div>
 
         <div class="field-group">
-          <label for="cfg-camera-source">画面来源</label>
+          <label for="cfg-camera-source">默认画面来源</label>
           <select id="cfg-camera-source">
-            <option value="pc-bridge">电脑三摄帽桥接（仅从电脑拉取最新压缩帧）</option>
+            <option value="pc-bridge">电脑三摄帽桥接（收不到图时自动无图降级继续运行）</option>
             <option value="phone-camera">手机自带摄像头（完全脱离电脑独立运行）</option>
           </select>
         </div>
 
-        <div class="field-group" id="group-pc-bridge">
-          <label for="cfg-bridge-url">电脑三摄桥接地址（局域网 IP 优先，如 http://192.168.137.1:8890）</label>
+        <div class="field-group">
+          <label for="cfg-bridge-url">电脑三摄桥接地址（如 http://192.168.137.1:8890）</label>
           <div class="inline-row">
             <input id="cfg-bridge-url" type="url" placeholder="http://192.168.137.1:8890" />
             <button id="btn-test-bridge" class="btn-secondary" type="button">测连</button>
@@ -223,46 +74,45 @@
           <div id="bridge-test-msg" class="field-hint"></div>
         </div>
 
-        <div class="field-group" id="group-pc-token">
+        <div class="field-group">
           <label for="cfg-bridge-token">电脑配对码（默认 hjl）</label>
           <input id="cfg-bridge-token" type="text" placeholder="hjl" />
         </div>
 
-        <div class="field-group" id="group-vlm-url">
-          <label for="cfg-vlm-url">大模型 API Base URL（OpenAI 兼容，手机直连）</label>
+        <div class="field-group">
+          <label for="cfg-vlm-url">大模型 API Base URL（OpenAI 兼容，支持 Function Calling）</label>
           <input id="cfg-vlm-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
         </div>
 
-        <div class="field-group" id="group-vlm-key">
+        <div class="field-group">
           <label for="cfg-vlm-key">大模型 API Key（仅存本机）</label>
           <input id="cfg-vlm-key" type="password" placeholder="sk-..." autocomplete="off" />
         </div>
 
-        <div class="field-group" id="group-vlm-model">
+        <div class="field-group">
           <label for="cfg-vlm-model">模型名称</label>
           <input id="cfg-vlm-model" type="text" placeholder="qwen3.8-flash" />
         </div>
 
         <div class="field-group">
-          <label for="cfg-tts-rate">手机本地语音语速：<span id="tts-rate-val">1.15</span>x</label>
+          <label for="cfg-tts-rate">本机语音语速：<span id="tts-rate-val">1.15</span>x</label>
           <div class="inline-row">
             <input id="cfg-tts-rate" type="range" min="0.8" max="1.6" step="0.05" value="1.15" />
             <button id="btn-test-tts" class="btn-secondary" type="button">试听</button>
           </div>
-          <div class="field-hint">使用安卓系统原生 TextToSpeech 外放播报，边生成边按句朗读，双击主屏可零延迟重读/慢读。</div>
         </div>
 
         <div class="field-group">
           <label class="toggle-row">
             <input id="cfg-auto-phone-fallback" type="checkbox" />
-            <span>电脑无图时自动改用手机自带摄像头（不勾选则保持无图独立运行并语音提示）</span>
+            <span>电脑无图时自动改用手机自带摄像头</span>
           </label>
         </div>
 
         <div class="field-group">
           <label class="toggle-row">
             <input id="cfg-guard-settings" type="checkbox" />
-            <span>盲操防误触（开启后需长按 0.8 秒才能打开顶部按钮）</span>
+            <span>盲操防误触（开启后需长按 0.8 秒打开「设置」）</span>
           </label>
         </div>
 
@@ -274,62 +124,26 @@
       <hr class="divider" />
 
       <form id="fallback-text-form" class="field-group">
-        <label for="fallback-input">备用文字提问（无需麦克风）</label>
+        <label for="fallback-input">备用文字输入（无需麦克风，直接交给 VLM 自主选 Skill）</label>
         <div class="inline-row">
-          <input id="fallback-input" type="text" placeholder="如：周围有什么 / 改用钟表方向 / 记住我的水杯是蓝色的" />
+          <input id="fallback-input" type="text" placeholder="如：周围有什么 / 记住这是我的书桌 / 我水杯放哪了" />
           <button class="btn-primary" type="submit">发送</button>
         </div>
       </form>
-    </div>
-  </div>
 
-  <!-- Persistent On-Device Episodic Visual Memory & Online Preference Learning Modal -->
-  <div id="modal-memory" class="modal-backdrop" hidden>
-    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="本地情景记忆与偏好学习">
-      <div class="modal-head">
-        <div>
-          <h2>本地情景记忆与偏好学习</h2>
-          <p class="modal-sub" id="mem-stats-sub">手机本地 IndexedDB 持久化 · 断网/无电脑照常可查</p>
+      <hr class="divider" />
+
+      <!-- Persistent Session & Local Episodic Memory Inspector -->
+      <div class="field-group">
+        <label>持久化 Session 与本地情景记忆（重启不丢失）</label>
+        <div id="session-stats-line" class="field-hint">加载中…</div>
+        <div id="learned-prefs-box" class="mini-list"></div>
+        <div id="session-entries-box" class="mini-list"></div>
+        <div class="inline-row" style="margin-top: 8px; flex-wrap: wrap;">
+          <button id="btn-reset-session" class="btn-secondary" type="button">开启新会话</button>
+          <button id="btn-reset-learned" class="btn-secondary" type="button">重置习得偏好</button>
+          <button id="btn-clear-episodic" class="btn-danger" type="button">清空情景记忆</button>
         </div>
-        <button id="btn-close-memory" class="btn-ghost" type="button">关闭</button>
-      </div>
-
-      <form id="memory-query-form" class="inline-row">
-        <input id="mem-query-entity" type="text" placeholder="查本地记忆，如：水杯放哪了 / 书桌" />
-        <button class="btn-primary" type="submit">查记忆</button>
-      </form>
-      <div id="mem-query-result" class="mem-result" hidden></div>
-
-      <form id="memory-observe-form" class="form-stack" style="margin-top: 10px;">
-        <div class="inline-row">
-          <input id="mem-entity" type="text" placeholder="手动钉选物品，如：蓝色保温杯" />
-          <input id="mem-place" type="text" placeholder="场景，如：书桌" />
-          <button class="btn-secondary" type="submit">钉选</button>
-        </div>
-      </form>
-
-      <div class="mem-section-head">
-        <span>在线习得的交互偏好（可随时重置）</span>
-        <button id="btn-reset-learned" class="note-del" type="button">重置习得</button>
-      </div>
-      <div id="learned-beliefs-list" class="notes-list"></div>
-
-      <div class="mem-section-head">
-        <span>个人物品档案与常见位置统计</span>
-      </div>
-      <div id="entity-profiles-list" class="entity-grid"></div>
-
-      <div class="mem-section-head">
-        <span>本地持久化情景视觉记录（最近 12 条）</span>
-      </div>
-      <div id="mem-list" class="mem-list"></div>
-
-      <div class="spatial-card" id="spatial-status-box" style="margin-top: 12px;">
-        下一代深度接口（预留）：等待 RGB-D/IMU 接入 /api/spatial/ingest
-      </div>
-
-      <div class="form-actions" style="margin-top: 10px;">
-        <button id="btn-clear-memory" class="btn-danger" type="button">清空本地情景记忆</button>
       </div>
     </div>
   </div>

@@ -6,7 +6,7 @@
  *   and direct Qwen SSE streaming so Android native TTS starts speaking sentence 1 immediately.
  */
 import { buildPersonalizedSystemPrompt } from './personalization.js';
-import { BASE_SYSTEM_PROMPT, getSkillInstruction } from './skills.js';
+import { BASE_SYSTEM_PROMPT } from './skills.js';
 
 const DIRECTION_LABELS = {
   front: '正前方 (front)',
@@ -123,7 +123,7 @@ export async function askVlmStreaming({
     throw new Error('请先在“设置”中填写大模型 API 地址与 API Key，或切换为电脑代理模式');
   }
 
-  const skillGuide = getSkillInstruction(skillId);
+  const skillGuide = '';
   const userContent = [];
 
   if (episodicContextText) {
